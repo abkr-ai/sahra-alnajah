@@ -1,0 +1,1288 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>صحراء النجاة</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a1a; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+    #game-container { position: relative; width: 100vw; height: 100vh; height: 100dvh; display: flex; align-items: center; justify-content: center; background: #2c2c2c; }
+    canvas { display: block; width: 100%; height: 100%; background: #c2a06e; cursor: default; }
+    #hud { position: absolute; top: max(8px, env(safe-area-inset-top)); inset-inline: max(8px, env(safe-area-inset-inline-start)) max(8px, env(safe-area-inset-inline-end)); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; pointer-events: none; color: #fff; text-shadow: 1px 1px 2px #000; font-size: 13px; gap: 6px; z-index: 10; }
+    .hud-panel, #compass { background: rgba(0, 0, 0, 0.65); border-radius: 10px; padding: 5px 9px; display: flex; align-items: center; gap: 6px; pointer-events: none; border: 1px solid rgba(255, 255, 255, 0.22); }
+    .stat { display: flex; align-items: center; gap: 3px; }
+    .stat-label { font-size: 11px; font-weight: 600; white-space: nowrap; }
+    .stat-bar { width: 46px; height: 7px; background: #333; border-radius: 4px; overflow: hidden; }
+    .stat-fill { height: 100%; border-radius: 4px; }
+    #compass-arrow { width: 18px; height: 18px; display: block; background: transparent; }
+    #distance { font-size: 11px; font-weight: 600; white-space: nowrap; }
+    #compass-label { font-size: 11px; font-weight: 600; color: #a5d6a7; white-space: nowrap; }
+    #controls-left { position: absolute; bottom: max(20px, env(safe-area-inset-bottom)); left: max(20px, env(safe-area-inset-left)); z-index: 20; pointer-events: none; }
+    #joystick-area { width: 100px; height: 100px; background: rgba(255, 255, 255, 0.15); border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.3); position: relative; pointer-events: auto; }
+    #joystick-knob { width: 44px; height: 44px; background: rgba(255, 255, 255, 0.65); border-radius: 50%; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); pointer-events: none; border: 1px solid rgba(255, 255, 255, 0.85); }
+    #interact-btn { position: absolute; bottom: max(28px, env(safe-area-inset-bottom)); right: max(28px, env(safe-area-inset-right)); width: 70px; height: 70px; border-radius: 50%; background: rgba(255, 200, 50, 0.88); border: 3px solid #fff; color: #1a1a1a; font-size: 16px; font-weight: bold; display: flex; align-items: center; justify-content: center; pointer-events: auto; cursor: pointer; z-index: 20; }
+    #interact-btn:active { transform: scale(0.92); }
+    #instructions, #story-status { position: absolute; left: 50%; transform: translateX(-50%); color: #fff; padding: 6px 14px; border-radius: 20px; pointer-events: none; white-space: nowrap; z-index: 15; max-width: 94vw; overflow: hidden; text-overflow: ellipsis; }
+    #instructions { bottom: max(16px, env(safe-area-inset-bottom)); background: rgba(0, 0, 0, 0.72); font-size: 12px; border: 1px solid rgba(255, 255, 255, 0.2); }
+    #story-status { top: calc(max(8px, env(safe-area-inset-top)) + 52px); background: rgba(0, 90, 0, 0.88); font-size: 13px; border: 1px solid #4caf50; display: none; }
+    #game-over { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.85); display: none; flex-direction: column; align-items: center; justify-content: center; color: #fff; z-index: 100; gap: 20px; }
+    #game-over h1 { font-size: 32px; color: #ff6b6b; }
+    #restart-btn { padding: 14px 40px; font-size: 20px; background: #e6b800; border: none; border-radius: 30px; font-weight: bold; cursor: pointer; color: #1a1a1a; }
+    @media (max-width: 600px) {
+      .hud-panel, #compass { font-size: 10px; padding: 4px 6px; gap: 4px; }
+      .stat-label { font-size: 10px; }
+      .stat-bar { width: 30px; height: 6px; }
+      #joystick-area { width: 84px; height: 84px; }
+      #joystick-knob { width: 38px; height: 38px; }
+      #interact-btn { width: 62px; height: 62px; font-size: 14px; }
+      #instructions { font-size: 10px; bottom: calc(max(12px, env(safe-area-inset-bottom)) + 86px); }
+    }
+  #story-status { white-space: normal; text-align: center; max-width: min(92vw, 480px); width: max-content; line-height: 1.35; }
+</style>
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="game-canvas"></canvas>
+    <div id="hud">
+      <div class="hud-panel">
+        <div class="stat"><span class="stat-label">ماء</span><div class="stat-bar"><div class="stat-fill" id="water-fill" style="width:100%;background:#4fc3f7;"></div></div></div>
+        <div class="stat"><span class="stat-label">طعام</span><div class="stat-bar"><div class="stat-fill" id="food-fill" style="width:100%;background:#ffb74d;"></div></div></div>
+        <div class="stat"><span class="stat-label">صحة</span><div class="stat-bar"><div class="stat-fill" id="health-fill" style="width:100%;background:#ef5350;"></div></div></div>
+      </div>
+      <div id="compass">
+        <canvas id="compass-arrow" width="18" height="18"></canvas>
+        <span id="distance">0م</span>
+        <span id="compass-label">إنقاذ</span>
+      </div>
+    </div>
+    <div id="story-status">تم إنقاذك! يمكنك التجول بحرية</div>
+    <div id="instructions">WASD/الأسهم للحركة • E للتفاعل</div>
+    <div id="controls-left">
+      <div id="joystick-area"><div id="joystick-knob"></div></div>
+    </div>
+    <div id="interact-btn" role="button" aria-label="تفاعل">تفاعل</div>
+    <div id="game-over">
+      <h1>لقد مت</h1>
+      <button id="restart-btn" type="button">إعادة البدء</button>
+    </div>
+  </div>
+  <script>
+    (function() {
+      const TILE_SIZE = 64;
+      const CHUNK_SIZE = 8;
+      const PLAYER_SPEED = 240;
+      const PLAYER_RADIUS = 13;
+      const SEED = 12345;
+      const VILLAGE_CENTER = { x: 0, y: 0 };
+      const RESCUE_POST = { x: 12, y: -18 };
+      const MARGIN = 1;
+
+const NPC_POOL_CAP = 12;
+const NPC_FAR_CAP = 48;
+const NPC_ROSTER_INTERVAL = 0.35;
+const NPC_FAR_INTERVAL = 7.0;
+const NPC_SPEED_MIN = 70;
+const NPC_SPEED_MAX = 110;
+const NPC_EDGE_OVERSCAN = 3;
+const NPC_NAMES = { 'سالم': 1, 'ليلى': 2, 'موسى': 3 };
+const NPC_ROLES = ['عمل', 'مساعدة', 'مراقبة'];
+const NPC_DUTIES = ['ري', 'جمع', 'حراسة', 'تنظيف'];
+const NPC_ACTIVITY_LABELS = { 'مشي': 'يمشي', 'عمل': 'يعمل', 'راحة': 'يرتاح', 'نوم': 'نائم' };
+
+let npcSlots = [];
+let npcFar = new Map();
+let npcKeyToSlot = new Map();
+let npcRosterAcc = 0;
+let npcFarAcc = 0;
+let npcLastRosterKey = '';
+let npcNow = 0;
+
+function npcMakeSlot() {
+  return {
+    id: 0, key: '', name: '', type: '', msg: '', named: false,
+    homeX: 0, homeY: 0, anchorX: 0, anchorY: 0,
+    tileX: 0, tileY: 0, fromX: 0, fromY: 0, toX: 0, toY: 0,
+    px: 0, py: 0, moving: false, stepProgress: 0,
+    state: 'راحة', role: 'عمل', duty: 'ري',
+    energy: 0.8, diligence: 0.6, speed: 90,
+    wakeAt: 0, workUntil: 0, restUntil: 0, activity: 'راحة',
+    visible: false, active: false, anchorRadius: 2, coins: 0, cycles: 0, thinkAt: 0, animDir: 0, animFrame: 0, trait: '', lastX: 0, lastY: 0
+  };
+}
+
+function npcInitPool() {
+  npcSlots = [];
+  for (let i = 0; i < NPC_POOL_CAP; i++) npcSlots.push(npcMakeSlot());
+  npcKeyToSlot = new Map();
+  npcFar = new Map();
+  npcRosterAcc = 0;
+  npcFarAcc = 0;
+  npcLastRosterKey = '';
+  npcNow = 0;
+}
+
+function npcStableKey(n) {
+  if (n.name && NPC_NAMES[n.name]) return 'a:' + n.name;
+  return 'p:' + n.x + ',' + n.y;
+}
+
+function npcStableId(key) {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function npcSeed01(id, salt) {
+  let h = (id ^ Math.imul(salt, 2654435761)) >>> 0;
+  h ^= h >>> 16; h = Math.imul(h, 2246822507);
+  h ^= h >>> 13; h = Math.imul(h, 3266489909);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function npcAnchorFor(n) {
+  return { x: n.x, y: n.y, r: n.type === 'rescuer' ? 1 : 2 };
+}
+
+function npcFillFromScene(slot, n, key, id) {
+  const a = npcAnchorFor(n, key);
+  slot.id = id;
+  slot.key = key;
+  slot.name = n.name || 'مسافر';
+  slot.type = n.type || 'wanderer';
+  slot.msg = n.msg || '';
+  slot.named = !!NPC_NAMES[n.name];
+  slot.homeX = n.x; slot.homeY = n.y;
+  slot.anchorX = a.x; slot.anchorY = a.y;
+  slot.anchorRadius = a.r;
+  slot.tileX = n.x; slot.tileY = n.y;
+  slot.fromX = n.x; slot.fromY = n.y;
+  slot.toX = n.x; slot.toY = n.y;
+  slot.px = (n.x + 0.5) * TILE_SIZE; slot.py = (n.y + 0.5) * TILE_SIZE;
+  slot.moving = false; slot.stepProgress = 0;
+  slot.role = slot.named ? (slot.name === 'موسى' ? 'مراقبة' : (slot.name === 'ليلى' ? 'عمل' : 'مساعدة')) : NPC_ROLES[Math.floor(npcSeed01(id, 1) * NPC_ROLES.length)];
+  slot.duty = slot.name === 'موسى' ? 'يحرس' : slot.name === 'ليلى' ? 'تروي الزرع' : slot.name === 'سالم' ? 'يجمع المؤن' : slot.name === 'رنا' ? 'ترتب البضاعة' : slot.name === 'عادل' ? 'يتفقد الطريق' : ['يفتش','يجمع المؤن','يحرس','يرتب المكان'][Math.floor(npcSeed01(id, 2) * 4)];
+  slot.trait = slot.name === 'سالم' ? 'اجتماعي' : slot.name === 'ليلى' ? 'هادئة' : slot.name === 'موسى' ? 'يقظ' : slot.name === 'رنا' ? 'نشيطة' : slot.name === 'عادل' ? 'فضولي' : ['هادئ','اجتماعي','فضولي'][Math.floor(npcSeed01(id,7)*3)];
+  slot.energy = 0.55 + npcSeed01(id, 3) * 0.4;
+  slot.diligence = 0.5 + npcSeed01(id, 4) * 0.45;
+  slot.speed = NPC_SPEED_MIN + npcSeed01(id, 5) * (NPC_SPEED_MAX - NPC_SPEED_MIN);
+  slot.state = 'نوم'; slot.activity = 'نوم';
+  slot.wakeAt = npcNow + .4 + npcSeed01(id, 6) * 1.8;
+  slot.workUntil = 0; slot.restUntil = slot.wakeAt;
+  slot.coins = 0; slot.cycles = 0; slot.thinkAt = 0;
+  slot.animDir = 0; slot.animFrame = 0; slot.lastX = n.x; slot.lastY = n.y;
+}
+
+function npcTileWalkable(tx, ty) {
+  if (isSolidAt(tx, ty)) return false;
+  if (getTileTypeAt(tx, ty) === 6) return false;
+  return true;
+}
+
+const NPC_DX = [1,0,-1,0], NPC_DY = [0,1,0,-1];
+function npcPickAdjacent(slot) {
+  const cx = slot.tileX, cy = slot.tileY;
+  const ptx = Math.floor(player.x / TILE_SIZE), pty = Math.floor(player.y / TILE_SIZE);
+  const start = Math.floor(npcSeed01(slot.id, 10 + slot.cycles) * 4);
+  let best = -Infinity, bx = cx, by = cy;
+  for (let i = 0; i < 4; i++) {
+    const d = (i + start) & 3, nx = cx + NPC_DX[d], ny = cy + NPC_DY[d];
+    if ((nx === ptx && ny === pty) || !npcTileWalkable(nx, ny) ||
+        Math.abs(nx - slot.anchorX) > slot.anchorRadius || Math.abs(ny - slot.anchorY) > slot.anchorRadius) continue;
+    let score = -i - ((nx === slot.lastX && ny === slot.lastY) ? 6 : 0);
+    for (let j = 0; j < npcSlots.length; j++) {
+      const other = npcSlots[j];
+      if (other !== slot && other.active && ((other.tileX === nx && other.tileY === ny) || (other.moving && other.toX === nx && other.toY === ny))) score -= 12;
+    }
+    if (slot.name === 'ليلى' && nx < cx) score += 2;
+    if (slot.trait === 'اجتماعي' && getTileTypeAt(nx,ny) === 2) score += 2;
+    if (score > best) { best = score; bx = nx; by = ny; }
+  }
+  if (best < -10 || (bx === cx && by === cy)) return false;
+  slot.toX = bx; slot.toY = by;
+  slot.animDir = bx < cx ? 1 : bx > cx ? 3 : by < cy ? 2 : 0;
+  return true;
+}
+
+function npcStep(slot, dt) {
+  const tx = (slot.toX + 0.5) * TILE_SIZE, ty = (slot.toY + 0.5) * TILE_SIZE;
+  const dx = tx - slot.px, dy = ty - slot.py, dist = Math.hypot(dx, dy);
+  const step = Math.min(dist, slot.speed * dt);
+  const nx = dist ? slot.px + dx * step / dist : tx;
+  const ny = dist ? slot.py + dy * step / dist : ty;
+  if (!canOccupy(nx, ny)) {
+    slot.px = (slot.fromX + .5) * TILE_SIZE; slot.py = (slot.fromY + .5) * TILE_SIZE;
+    slot.moving = false; slot.animFrame = 0; slot.state = 'راحة'; slot.restUntil = npcNow + .6;
+    return;
+  }
+  slot.px = nx; slot.py = ny; slot.stepProgress += step;
+  slot.animFrame = 1 + ((slot.stepProgress / 10 | 0) % 3);
+  if (dist - step < 0.01) {
+    slot.lastX = slot.tileX; slot.lastY = slot.tileY;
+    slot.tileX = slot.toX; slot.tileY = slot.toY;
+    slot.moving = false; slot.animFrame = 0; slot.state = 'عمل';
+    slot.workUntil = npcNow + 1.8 + npcSeed01(slot.id,60+slot.cycles) * 2.6;
+  }
+}
+
+function npcSimulate(slot, dt, now) {
+  if (slot.moving) { slot.activity = 'مشي'; npcStep(slot, dt); return; }
+  if (slot.state === 'عمل') {
+    slot.activity = 'عمل';
+    slot.energy = Math.max(0, slot.energy - 0.015 * dt);
+    slot.animFrame = (slot.name === 'موسى' ? 0 : ((now * 3 | 0) & 1));
+  } else {
+    slot.activity = slot.state;
+    slot.animFrame = 0;
+    slot.energy = Math.min(1, slot.energy + (slot.state === 'نوم' ? .08 : .028) * dt);
+  }
+  if (now < slot.thinkAt) return;
+  slot.thinkAt = now + .25;
+  if (slot.state === 'عمل') {
+    if (now < slot.workUntil && slot.energy >= .25) return;
+    if (now >= slot.workUntil) slot.coins = Math.min(999, slot.coins + 1 + (slot.diligence > .8 ? 1 : 0));
+    slot.state = slot.energy < .32 ? 'نوم' : 'راحة';
+    slot.restUntil = now + (slot.state === 'نوم' ? 5 : .9 + npcSeed01(slot.id,80+slot.cycles) * 1.5);
+    slot.animFrame = 0;
+    return;
+  }
+  if (now >= slot.restUntil) {
+    slot.cycles++;
+    if (npcPickAdjacent(slot)) {
+      slot.fromX = slot.tileX; slot.fromY = slot.tileY;
+      slot.moving = true; slot.stepProgress = 0; slot.state = 'مشي';
+    } else {
+      slot.state = 'عمل'; slot.workUntil = now + 1.5;
+    }
+  }
+}
+
+function npcGatherRoster() {
+  const margin = NPC_EDGE_OVERSCAN;
+  const visMinTx = Math.floor(camera.x / TILE_SIZE) - margin;
+  const visMinTy = Math.floor(camera.y / TILE_SIZE) - margin;
+  const visMaxTx = Math.floor((camera.x + viewWidth) / TILE_SIZE) + margin;
+  const visMaxTy = Math.floor((camera.y + viewHeight) / TILE_SIZE) + margin;
+  const rk = visMinTx + ',' + visMinTy + ',' + visMaxTx + ',' + visMaxTy;
+  if (rk === npcLastRosterKey) return;
+  npcLastRosterKey = rk;
+
+  const wanted = [];
+  for (const ch of chunks.values()) {
+    const chMinTx = ch.cx * CHUNK_SIZE;
+    const chMinTy = ch.cy * CHUNK_SIZE;
+    const chMaxTx = chMinTx + CHUNK_SIZE - 1;
+    const chMaxTy = chMinTy + CHUNK_SIZE - 1;
+    if (chMaxTx < visMinTx || chMinTx > visMaxTx || chMaxTy < visMinTy || chMinTy > visMaxTy) continue;
+    for (let i = 0; i < ch.npcs.length; i++) {
+      const n = ch.npcs[i];
+      if (n.x < visMinTx || n.x > visMaxTx || n.y < visMinTy || n.y > visMaxTy) continue;
+      wanted.push(n);
+    }
+    for (let i = 0; i < ch.entities.length; i++) {
+      const n = ch.entities[i];
+      if (n.x < visMinTx || n.x > visMaxTx || n.y < visMinTy || n.y > visMaxTy) continue;
+      wanted.push(n);
+    }
+  }
+
+  const ptx = player.x / TILE_SIZE, pty = player.y / TILE_SIZE;
+  wanted.sort((a, b) => (NPC_NAMES[b.name] ? 1 : 0) - (NPC_NAMES[a.name] ? 1 : 0) || (a.x-ptx)**2 + (a.y-pty)**2 - (b.x-ptx)**2 - (b.y-pty)**2);
+
+  const activeKeys = new Set();
+  const toAdd = [];
+  for (let i = 0; i < wanted.length && activeKeys.size < NPC_POOL_CAP; i++) {
+    const n = wanted[i];
+    const key = npcStableKey(n);
+    if (activeKeys.has(key)) continue;
+    activeKeys.add(key);
+    toAdd.push({ n, key });
+  }
+
+  // Demote slots no longer needed
+  for (let i = 0; i < npcSlots.length; i++) {
+    const s = npcSlots[i];
+    if (!s.active) continue;
+    if (!activeKeys.has(s.key)) {
+      npcFar.set(s.key, {
+        id: s.id, key: s.key, name: s.name, type: s.type, msg: s.msg,
+        named: s.named, homeX: s.homeX, homeY: s.homeY,
+        anchorX: s.anchorX, anchorY: s.anchorY, anchorRadius: s.anchorRadius,
+        role: s.role, duty: s.duty, energy: s.energy, diligence: s.diligence,
+        speed: s.speed, coins: s.coins, cycles: s.cycles, trait: s.trait,
+        tileX: s.tileX, tileY: s.tileY, animDir: s.animDir
+      });
+      npcKeyToSlot.delete(s.key);
+      s.active = false; s.visible = false;
+    }
+  }
+  let procedural = 0;
+  for (const f of npcFar.values()) if (!f.named) procedural++;
+  while (procedural > NPC_FAR_CAP) {
+    let removed = false;
+    for (const k of npcFar.keys()) {
+      if (!npcFar.get(k).named) { npcFar.delete(k); procedural--; removed = true; break; }
+    }
+    if (!removed) break;
+  }
+
+  // Promote / rehydrate into a free slot
+  for (let i = 0; i < toAdd.length; i++) {
+    const { n, key } = toAdd[i];
+    if (npcKeyToSlot.has(key)) continue;
+    let slot = null;
+    for (let j = 0; j < npcSlots.length; j++) {
+      if (!npcSlots[j].active) { slot = npcSlots[j]; break; }
+    }
+    if (!slot) break;
+    const id = npcStableId(key);
+    const far = npcFar.get(key);
+    if (far) {
+      // rehydrate snapshot into slot, then rebind to scene
+      slot.id = far.id; slot.key = far.key; slot.name = far.name; slot.type = far.type;
+      slot.msg = far.msg; slot.named = far.named;
+      slot.homeX = far.homeX; slot.homeY = far.homeY;
+      slot.anchorX = far.anchorX; slot.anchorY = far.anchorY; slot.anchorRadius = far.anchorRadius;
+      slot.role = far.role; slot.duty = far.duty; slot.energy = far.energy;
+      slot.diligence = far.diligence; slot.speed = far.speed;
+      const ok = npcTileWalkable(far.tileX, far.tileY);
+      slot.tileX = ok ? far.tileX : n.x; slot.tileY = ok ? far.tileY : n.y;
+      slot.fromX = slot.toX = slot.lastX = slot.tileX;
+      slot.fromY = slot.toY = slot.lastY = slot.tileY;
+      slot.px = (slot.tileX + 0.5) * TILE_SIZE; slot.py = (slot.tileY + 0.5) * TILE_SIZE;
+      slot.moving = false; slot.stepProgress = 0;
+      slot.state = slot.activity = 'راحة'; slot.thinkAt = 0; slot.animFrame = 0;
+      slot.animDir = far.animDir; slot.coins = far.coins; slot.cycles = far.cycles; slot.trait = far.trait;
+      slot.wakeAt = 0; slot.workUntil = 0; slot.restUntil = npcNow + .6;
+      npcFar.delete(key);
+    } else {
+      npcFillFromScene(slot, n, key, id);
+    }
+    slot.active = true;
+    slot.visible = true;
+    npcKeyToSlot.set(key, slot);
+  }
+}
+
+function npcFarLedger(dt) {
+  npcFarAcc += dt;
+  if (npcFarAcc < NPC_FAR_INTERVAL) return;
+  npcFarAcc = 0;
+  for (const rec of npcFar.values()) {
+    rec.energy = Math.min(1, rec.energy + .06);
+  }
+}
+
+function npcTick(dt) {
+  if (!player.alive) return;
+  npcRosterAcc += dt;
+  if (npcRosterAcc >= NPC_ROSTER_INTERVAL) {
+    npcRosterAcc = 0;
+    npcGatherRoster();
+  }
+  const now = npcNow += dt;
+  for (let i = 0; i < npcSlots.length; i++) {
+    const s = npcSlots[i];
+    if (!s.active) continue;
+    npcSimulate(s, dt, now);
+  }
+  npcFarLedger(dt);
+}
+
+function npcDraw() {
+  for (let i = 0; i < npcSlots.length; i++) {
+    const s = npcSlots[i];
+    if (!s.active) continue;
+    const sx = s.px - camera.x, sy = s.py - camera.y;
+    if (sx < -36 || sx > viewWidth + 36 || sy < -55 || sy > viewHeight + 55) continue;
+    drawNpc(s,sx,sy);
+    if (sy < 62 || sy > viewHeight - (viewWidth <= 600 ? 135 : 62)) continue;
+    if ((s.px-player.x)**2+(s.py-player.y)**2 > (1.9*TILE_SIZE)**2) continue;
+    const lbl = s.activity === 'عمل' ? s.duty : (NPC_ACTIVITY_LABELS[s.activity] || s.activity);
+    ctx.save(); ctx.font = '11px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffe6a2'; ctx.strokeStyle = '#31271d'; ctx.lineWidth = 2.5;
+    ctx.strokeText(lbl,sx,sy+20); ctx.fillText(lbl,sx,sy+20); ctx.restore();
+  }
+}
+
+function npcInteract() {
+  if (!player.alive) return false;
+  const ptx = player.x / TILE_SIZE, pty = player.y / TILE_SIZE;
+  let best = null, bestD = 1e9;
+  for (let i = 0; i < npcSlots.length; i++) {
+    const s = npcSlots[i];
+    if (!s.active) continue;
+    const d = Math.hypot(s.px / TILE_SIZE - ptx, s.py / TILE_SIZE - pty);
+    if (d < 2.2 && d < bestD) { bestD = d; best = s; }
+  }
+  if (!best) return false;
+  if (best.type === 'rescuer') {
+    showBanner(best.msg || 'أهلاً بك، نقطة الإنقاذ مؤمّنة.', 3.0);
+  } else {
+    const lbl = NPC_ACTIVITY_LABELS[best.activity] || best.activity;
+    showBanner(best.name + '، ' + best.trait + ' (' + (best.activity === 'عمل' ? best.duty : lbl) + '): ' + (best.msg || 'يوم هادئ.'), 4.0);
+  }
+  return true;
+}
+
+function npcReset() {
+  npcInitPool();
+}
+
+npcInitPool();
+
+
+
+// Art (CC0 1.0): Shade/Merchant Shade, Puny World and Puny Characters;
+// GrumpyDiamond, SandDesertTileSet16x16 (cactus and scrub, palette adapted).
+// https://opengameart.org/content/16x16-puny-world-tileset
+// https://opengameart.org/content/puny-characters
+// https://opengameart.org/content/sanddeserttileset16x16
+// https://creativecommons.org/publicdomain/zero/1.0/
+const ATLAS = new Image();
+ATLAS.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAiAAAAEwCAMAAAC5aTooAAAB4FBMVEUAAAACAgJMS0o2NjV8e3XKsmf1qFM3MwkdHR1MxJTRqnUrxKminpZEMxUAT0N3AAC8ua1dRxcAeWa1AACFpkOzhE3Zf0BFUABMF1FHAQotCTErLC4ALidicQVsamZ4J3uESCqGYRQAtZqqWjOLng/MKsf/LS3Uz8QAMyx8VQDo6OgAU1VCIgDEqFG1eiinpZpe0bba2toCjWjGqQAAfYnMjz0bGxs5QCoASzif6t3Jkjb30Jl+387Fx5RRVjdtVjKnaSGbtEZiTTGPj2ja5c7Yv44Apn8AflMwdjBtRBLam0rwQhk0IwkA0JeBe1icNSfjvISyuoJ+nj+BLyfFn20sZh5dZU+QmXNHOjJ4f0+Zo4zIwbMxcRqTYEgpBQVLTyvLOBv/FRVShEBJIiFka0G3okh2sD+XZyyZoWy000J7ZDSsiWGmrngjHBxcYzqKkl1DW2qggj8AY0dmOTGOdzmRl4KtJSsAWTp/iXXqzmCjeUo3QUAyXz+Jcxz/46oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADt3yKpAAAAoHRSTlMA//////////////////////////////////////////////////////////////////////82////////////////////////////////////////////////////////////////////////////////////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAehUtjQAAJGFJREFUeNrtXQtjFMeR3p4ZVktuZ3fZPa0eqycb25gDhOOARIwFCBsEB45xDDEYB8dg4zMQcrkkl9zrt19V9+xD0lbVasrDKEl9Fsji297uqu+b7p5ZTU3lJwJmZ2efz87enh3gnwUcOzTOnj1/+Tjin0h4+vL5s4PXnz/ONgjs+fNnoUElTW8hNgG30rRSOXVqC/Cf+PPWqVOVIXZ3dytHAPuzs5/fr4//xxCd/98HDx5Uxr4eVF69ejrEq1fD99ncBoze1udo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';
+const ATLAS_CELL = 16;
+const ATLAS_COLS = 34;
+
+function atlasReady() { return ATLAS.complete && ATLAS.naturalWidth > 0; }
+
+function drawAtlasCell(index, sx, sy, w, h) {
+  if (!atlasReady() || index < 0 || index >= ATLAS_COLS) return false;
+  ctx.imageSmoothingEnabled = false;
+  const ix = Math.round(sx), iy = Math.round(sy);
+  const iw = Math.round(w), ih = Math.round(h);
+  if (index >= 19 && index <= 23) ctx.drawImage(ATLAS, (index - 19) * 32, 16, 32, 32, ix, iy, iw, ih);
+  else ctx.drawImage(ATLAS, index * ATLAS_CELL, 0, ATLAS_CELL, ATLAS_CELL, ix, iy, iw, ih);
+  return true;
+}
+
+const OASIS_MIN_X = -7, OASIS_MAX_X = -5;
+const OASIS_MIN_Y = -4, OASIS_MAX_Y = -2;
+
+function getOasisCell(tx, ty) {
+  if (tx < OASIS_MIN_X || tx > OASIS_MAX_X || ty < OASIS_MIN_Y || ty > OASIS_MAX_Y) return -1;
+  return (ty - OASIS_MIN_Y) * 3 + (tx - OASIS_MIN_X);
+}
+
+const oasisPalms = [[-8,-3],[-6,-5],[-5,-1],[-7,-1],[-4,-3]];
+function isNearWater(tx, ty) {
+  return getTileTypeAt(tx - 1, ty) === 1 || getTileTypeAt(tx + 1, ty) === 1 ||
+    getTileTypeAt(tx, ty - 1) === 1 || getTileTypeAt(tx, ty + 1) === 1;
+}
+function isOasisBank(tx, ty) {
+  return tx >= OASIS_MIN_X - 1 && tx <= OASIS_MAX_X + 1 &&
+    ty >= OASIS_MIN_Y - 1 && ty <= OASIS_MAX_Y + 1;
+}
+function drawArtTile(tile, tx, ty, sx, sy) {
+  if (!atlasReady()) return false;
+  const o = getOasisCell(tx, ty);
+  let h = hashTile(tx,ty); h ^= h >>> 16; h = Math.imul(h, 0x7feb352d); h ^= h >>> 15;
+  const sand = h & 1;
+  const sandArt = (h & 12) === 0 ? sand : 27;
+  if (tile === 1) {
+    drawAtlasCell(sandArt, sx, sy, TILE_SIZE, TILE_SIZE);
+    return drawAtlasCell(o < 0 ? 25 : 5 + o, sx, sy, TILE_SIZE, TILE_SIZE);
+  }
+  if (tile === 2 || tile === 7) return drawAtlasCell(2, sx, sy, TILE_SIZE, TILE_SIZE);
+  if (tile === 0) {
+    const bank = isOasisBank(tx,ty);
+    const v = (h >>> 24) / 256;
+    const green = bank || (v < .24 && isNearWater(tx,ty)) || (Math.abs(tx) < 4 && Math.abs(ty) < 4 && v < .5);
+    drawAtlasCell(green ? 3 + sand : sandArt, sx, sy, TILE_SIZE, TILE_SIZE);
+    if ((bank && oasisPalms.some(p => p[0] === tx && p[1] === ty) && isNearWater(tx,ty)) || (!bank && green && v < .038 && isNearWater(tx,ty))) {
+      drawAtlasCell(16, sx + 14, sy + 5, 44, 44);
+    } else if (!green && v < .055) {
+      drawAtlasCell(v < .027 ? 17 : 24, sx + 7, sy + 4, 29, 29);
+    }
+    return true;
+  }
+  if (tile === 3 || tile === 4 || tile === 5) {
+    drawAtlasCell(sandArt, sx, sy, TILE_SIZE, TILE_SIZE);
+    if (tile === 3) {
+      const ii = (h >>> 17) & 7;
+      drawAtlasCell(ii < 2 ? 14 + ii : 26 + ii, sx + 2, sy + 2, 60, 60);
+    }
+    else if (tile === 4) drawAtlasCell(26, sx + 3, sy + 2, 58, 58);
+    else drawAtlasCell(18, sx + 7, sy + 6, 50, 50);
+    return true;
+  }
+  return false;
+}
+
+function drawCharacterFrame(model, direction, frame, sx, sy) {
+  if (!atlasReady()) return false;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(ATLAS,(direction*4+frame)*32,48+model*32,32,32,Math.round(sx-32),Math.round(sy-37),64,64);
+  return true;
+}
+const characterArt = {'سالم': 20, 'ليلى': 21, 'موسى': 22};
+function drawNpc(n, sx, sy) {
+  const isRescuer = n.type === 'rescuer';
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + 12, 13, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  let atlasIdx = -1;
+  if (characterArt[n.name] !== undefined) atlasIdx = characterArt[n.name];
+  else if (n.type === 'rescuer') atlasIdx = 22;
+  else if (n.type === 'wanderer' || n.type === 'villager') atlasIdx = 23;
+
+  const model = n.name === 'رنا' ? 6 : n.name === 'عادل' ? 7 : n.named ? atlasIdx - 19 : 4 + ((n.id || 0) & 3);
+  if (atlasIdx >= 0 && drawCharacterFrame(model, n.animDir || 0, n.animFrame || 0, sx,sy)) {
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 2.5;
+    ctx.strokeText(n.name, sx, sy - 31);
+    ctx.fillText(n.name, sx, sy - 31);
+    ctx.restore();
+    return;
+  }
+
+  ctx.fillStyle = isRescuer ? '#e53935' : '#8d6e63';
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(sx, sy, 13, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  if (isRescuer) {
+    ctx.fillStyle = '#fff59d';
+    ctx.beginPath();
+    ctx.moveTo(sx, sy - 8);
+    ctx.lineTo(sx + 7, sy + 4);
+    ctx.lineTo(sx - 7, sy + 4);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.fillStyle = '#ffe0b2';
+    ctx.beginPath();
+    ctx.arc(sx, sy - 1, 5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.font = '11px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff';
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 2.5;
+  ctx.strokeText(n.name, sx, sy - 23);
+  ctx.fillText(n.name, sx, sy - 23);
+  ctx.restore();
+}
+
+function drawArtPlayer(px, py) {
+  if (drawCharacterFrame(0, player.animDir || 0, player.animFrame || 0, px,py)) return true;
+  ctx.fillStyle = '#1e88e5';
+  ctx.beginPath();
+  ctx.arc(px, py, PLAYER_RADIUS, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(px - 4, py - 4, 3.5, 0, Math.PI * 2);
+  ctx.arc(px + 4, py - 4, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.arc(px - 4, py - 4.5, 1.8, 0, Math.PI * 2);
+  ctx.arc(px + 4, py - 4.5, 1.8, 0, Math.PI * 2);
+  ctx.fill();
+  return true;
+}
+
+
+      function mulberry32(a) {
+        return function() {
+          a |= 0; a = (a + 0x6D2B79F5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      function hashTile(tx, ty) {
+        return (SEED ^ Math.imul(tx, 374761393) ^ Math.imul(ty, 668265263)) >>> 0;
+      }
+
+      // 0: sand, 1: water, 2: road, 3: wall, 4: car, 5: rock, 6: rescue, 7: village center
+      function getTileType(tx, ty) {
+        const distVillage = Math.hypot(tx - VILLAGE_CENTER.x, ty - VILLAGE_CENTER.y);
+        const distRescue = Math.hypot(tx - RESCUE_POST.x, ty - RESCUE_POST.y);
+
+        if (distVillage < 5) {
+          if (Math.abs(tx) <= 1 && Math.abs(ty) <= 5) return 2;
+          if (Math.abs(ty) <= 1 && Math.abs(tx) <= 5) return 2;
+          if (distVillage > 4) {
+            const sector = Math.floor((Math.atan2(ty, tx) + Math.PI) / (Math.PI / 4));
+            if (sector % 2 === 0) return 3;
+          }
+          if (distVillage < 1.5) return 7;
+          if (Math.abs(tx) === 2 && Math.abs(ty) === 2) return 4;
+          return 0;
+        }
+
+        if (distRescue < 3) {
+          if (distRescue < 1) return 6;
+          if (Math.abs(tx - RESCUE_POST.x) <= 1 && Math.abs(ty - RESCUE_POST.y) <= 1) return 2;
+          if (distRescue > 2.2) return 3;
+          return 0;
+        }
+
+        if (ty === VILLAGE_CENTER.y && tx >= VILLAGE_CENTER.x && tx <= RESCUE_POST.x) return 2;
+        if (tx === RESCUE_POST.x && ty <= VILLAGE_CENTER.y && ty >= RESCUE_POST.y) return 2;
+
+        if (getOasisCell(tx, ty) >= 0) return 1;
+
+        const r = mulberry32(hashTile(tx, ty));
+        const v = r();
+        if (v < 0.035) return 1;
+        if (v < 0.07) return 5;
+        if (v < 0.078) return 4;
+        if (v < 0.086) return 3;
+        return 0;
+      }
+
+      function isSolid(tx, ty) {
+        const t = getTileType(tx, ty);
+        return t === 1 || t === 3 || t === 4 || t === 5 || t === 6;
+      }
+
+      function canOccupy(px, py) {
+  const r = PLAYER_RADIUS - 1;
+  const pts = [[px - r, py - r], [px + r, py - r], [px - r, py + r], [px + r, py + r]];
+  for (let i = 0; i < pts.length; i++) {
+    if (isSolidAt(Math.floor(pts[i][0] / TILE_SIZE), Math.floor(pts[i][1] / TILE_SIZE))) return false;
+  }
+  return true;
+}
+
+      // ----- CHUNK STREAMING -----
+      const chunks = new Map();
+      let chunkRange = null;
+
+      function chunkKey(cx, cy) { return cx + ',' + cy; }
+
+      const anchoredSupplies = [
+  { x: 3, y: 1, type: 'water', collected: false },
+  { x: -2, y: 3, type: 'food', collected: false },
+  { x: 6, y: 0, type: 'water', collected: false },
+  { x: -3, y: -3, type: 'food', collected: false },
+  { x: 12, y: -6, type: 'food', collected: false },
+  { x: 12, y: -14, type: 'water', collected: false }
+];
+      const anchoredNpcs = [
+  { x: 2, y: -2, type: 'villager', name: 'سالم', msg: 'الطريق شمالاً يقود لنقطة الإنقاذ.' },
+  { x: -2, y: 2, type: 'villager', name: 'ليلى', msg: 'الواحة غرب القرية. اجمع الماء والطعام قبل المسير.' },
+  { x: -1, y: -1, type: 'villager', name: 'رنا', msg: 'أرتب المؤن لأهل القرية.' },
+  { x: 1, y: 1, type: 'villager', name: 'عادل', msg: 'أتفقد الطريق قبل أن يغادر المسافرون.' },
+  { x: RESCUE_POST.x + 1, y: RESCUE_POST.y + 1, type: 'rescuer', name: 'موسى', msg: 'أهلاً بك، نقطة الإنقاذ مؤمّنة.' }
+];
+      function chunkOfTile(tx, ty) {
+  return { cx: Math.floor(tx / CHUNK_SIZE), cy: Math.floor(ty / CHUNK_SIZE) };
+}
+      function isWalkableTile(tx, ty) {
+  return !isSolid(tx, ty) && getTileType(tx, ty) !== 6 && getTileType(tx, ty) !== 7;
+}
+      function nearestWalkable(tx, ty) {
+  if (isWalkableTile(tx, ty)) return { x: tx, y: ty };
+  for (let r = 1; r <= 4; r++) {
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+        if (isWalkableTile(tx + dx, ty + dy)) return { x: tx + dx, y: ty + dy };
+      }
+    }
+  }
+  return { x: tx, y: ty };
+}
+      function drawSandBase(sx, sy) {
+  ctx.fillStyle = '#d2b48c';
+  ctx.fillRect(sx, sy, TILE_SIZE, TILE_SIZE);
+  ctx.fillStyle = 'rgba(180, 150, 100, 0.25)';
+  ctx.fillRect(sx + 8, sy + 8, TILE_SIZE - 16, TILE_SIZE - 16);
+}
+
+      function createChunk(cx, cy) {
+  const tiles = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
+  const supplies = [];
+  const npcs = [];
+  const entities = [];
+
+  for (let ly = 0; ly < CHUNK_SIZE; ly++) {
+    for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+      const tx = cx * CHUNK_SIZE + lx;
+      const ty = cy * CHUNK_SIZE + ly;
+      tiles[ly * CHUNK_SIZE + lx] = getTileType(tx, ty);
+    }
+  }
+
+  const occupy = new Set();
+
+  // Anchored supplies: shared references so collected state persists across eviction
+  for (let i = 0; i < anchoredSupplies.length; i++) {
+    const s = anchoredSupplies[i];
+    const c = chunkOfTile(s.x, s.y);
+    if (c.cx === cx && c.cy === cy) {
+      const p = nearestWalkable(s.x, s.y);
+      s.x = p.x; s.y = p.y;
+      supplies.push(s);
+      occupy.add(p.x + ',' + p.y);
+    }
+  }
+
+  // Anchored NPCs
+  for (let i = 0; i < anchoredNpcs.length; i++) {
+    const n = anchoredNpcs[i];
+    const c = chunkOfTile(n.x, n.y);
+    if (c.cx === cx && c.cy === cy) {
+      const p = nearestWalkable(n.x, n.y);
+      n.x = p.x; n.y = p.y;
+      entities.push(n);
+      occupy.add(p.x + ',' + p.y);
+    }
+  }
+
+  // Procedural supplies (reset when chunk unloads; explicit bounded behavior)
+  const r = mulberry32(hashTile(cx * 7919 + 13, cy * 104729 + 31));
+  const supplyCount = r() < 0.55 ? 1 : 0;
+  for (let i = 0; i < supplyCount; i++) {
+    const lx = Math.floor(r() * CHUNK_SIZE);
+    const ly = Math.floor(r() * CHUNK_SIZE);
+    const type = r() < 0.5 ? 'water' : 'food';
+    const tx = cx * CHUNK_SIZE + lx;
+    const ty = cy * CHUNK_SIZE + ly;
+    const p = nearestWalkable(tx, ty);
+    const key = p.x + ',' + p.y;
+    if (occupy.has(key)) continue;
+    if (chunkOfTile(p.x, p.y).cx !== cx || chunkOfTile(p.x, p.y).cy !== cy) continue;
+    occupy.add(key);
+    supplies.push({ x: p.x, y: p.y, type: type, collected: false });
+  }
+
+  // Procedural NPCs
+  const nr = mulberry32(hashTile(cx * 15485863 + 7, cy * 32452843 + 11));
+  if (nr() < 0.22 && !(cx === 0 && cy === 0)) {
+    const lx = Math.floor(nr() * CHUNK_SIZE);
+    const ly = Math.floor(nr() * CHUNK_SIZE);
+    const tx = cx * CHUNK_SIZE + lx;
+    const ty = cy * CHUNK_SIZE + ly;
+    const p = nearestWalkable(tx, ty);
+    const key = p.x + ',' + p.y;
+    if (!occupy.has(key) && chunkOfTile(p.x, p.y).cx === cx && chunkOfTile(p.x, p.y).cy === cy) {
+      occupy.add(key);
+      npcs.push({ x: p.x, y: p.y, type: 'wanderer', name: 'مسافر', msg: 'الطريق شمالاً لنقطة الإنقاذ.' });
+    }
+  }
+
+  return { cx, cy, tiles, supplies, npcs, entities };
+}
+
+      function getChunk(cx, cy) {
+        const key = chunkKey(cx, cy);
+        let ch = chunks.get(key);
+        if (!ch) {
+          ch = createChunk(cx, cy);
+          chunks.set(key, ch);
+        }
+        return ch;
+      }
+
+      function getTileTypeAt(tx, ty) {
+        const cx = Math.floor(tx / CHUNK_SIZE);
+        const cy = Math.floor(ty / CHUNK_SIZE);
+        const ch = chunks.get(chunkKey(cx, cy));
+        if (ch) {
+          const lx = tx - cx * CHUNK_SIZE;
+          const ly = ty - cy * CHUNK_SIZE;
+          return ch.tiles[ly * CHUNK_SIZE + lx];
+        }
+        return getTileType(tx, ty);
+      }
+
+      function isSolidAt(tx, ty) {
+        const t = getTileTypeAt(tx, ty);
+        return t === 1 || t === 3 || t === 4 || t === 5 || t === 6;
+      }
+
+      function syncChunks(camX, camY) {
+        const startTx = Math.floor(camX / TILE_SIZE) - MARGIN * CHUNK_SIZE;
+        const startTy = Math.floor(camY / TILE_SIZE) - MARGIN * CHUNK_SIZE;
+        const endTx = Math.floor((camX + viewWidth) / TILE_SIZE) + MARGIN * CHUNK_SIZE;
+        const endTy = Math.floor((camY + viewHeight) / TILE_SIZE) + MARGIN * CHUNK_SIZE;
+
+        const minCx = Math.floor(startTx / CHUNK_SIZE);
+        const minCy = Math.floor(startTy / CHUNK_SIZE);
+        const maxCx = Math.floor(endTx / CHUNK_SIZE);
+        const maxCy = Math.floor(endTy / CHUNK_SIZE);
+
+        const rangeKey = minCx + ',' + minCy + ',' + maxCx + ',' + maxCy;
+        if (chunkRange === rangeKey) return;
+        chunkRange = rangeKey;
+
+        const keep = new Set();
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          for (let cx = minCx; cx <= maxCx; cx++) {
+            const key = chunkKey(cx, cy);
+            keep.add(key);
+            getChunk(cx, cy);
+          }
+        }
+
+        for (const key of chunks.keys()) {
+          if (!keep.has(key)) chunks.delete(key);
+        }
+      }
+
+      function createPlayer() {
+        return {
+          x: TILE_SIZE * 0.5, y: TILE_SIZE * 0.5,
+          water: 100, food: 100, health: 100,
+          alive: true, storyComplete: false,
+          interactCooldown: 0, statusTimer: 0
+        };
+      }
+
+      let player = createPlayer();
+      let camera = { x: player.x, y: player.y };
+      let keys = Object.create(null);
+      let joystick = { active: false, pointerId: null, dx: 0, dy: 0 };
+      let gameOver = false;
+      let viewWidth = 0;
+      let viewHeight = 0;
+
+      function resetAnchoredSupplies() {
+  for (let i = 0; i < anchoredSupplies.length; i++) {
+    anchoredSupplies[i].collected = false;
+  }
+}
+
+      const canvas = document.getElementById('game-canvas');
+      const ctx = canvas.getContext('2d');
+      const compassCanvas = document.getElementById('compass-arrow');
+      const compassCtx = compassCanvas.getContext('2d');
+      const storyEl = document.getElementById('story-status');
+
+      function drawCompassArrow(angleRad) {
+        const w = compassCanvas.width, h = compassCanvas.height;
+        compassCtx.clearRect(0, 0, w, h);
+        compassCtx.save();
+        compassCtx.translate(w / 2, h / 2);
+        compassCtx.rotate(angleRad);
+        compassCtx.fillStyle = '#ffe082';
+        compassCtx.strokeStyle = '#1a1a1a';
+        compassCtx.lineWidth = 1.2;
+        compassCtx.beginPath();
+        compassCtx.moveTo(0, -7);
+        compassCtx.lineTo(5.5, 5.5);
+        compassCtx.lineTo(0, 2.5);
+        compassCtx.lineTo(-5.5, 5.5);
+        compassCtx.closePath();
+        compassCtx.fill();
+        compassCtx.stroke();
+        compassCtx.restore();
+      }
+
+      function resizeCanvas() {
+        const rect = canvas.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        viewWidth = Math.max(1, rect.width);
+        viewHeight = Math.max(1, rect.height);
+        canvas.width = Math.round(viewWidth * dpr);
+        canvas.height = Math.round(viewHeight * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      window.addEventListener('resize', resizeCanvas);
+      window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 120));
+      resizeCanvas();
+
+      function showBanner(text, durationSec) {
+        storyEl.textContent = text;
+        storyEl.style.display = 'block';
+        player.statusTimer = durationSec;
+      }
+
+      function updateHUD() {
+        document.getElementById('water-fill').style.width = Math.max(0, player.water) + '%';
+        document.getElementById('food-fill').style.width = Math.max(0, player.food) + '%';
+        document.getElementById('health-fill').style.width = Math.max(0, player.health) + '%';
+
+        const targetX = (RESCUE_POST.x + 0.5) * TILE_SIZE;
+        const targetY = (RESCUE_POST.y + 0.5) * TILE_SIZE;
+        const dx = targetX - player.x;
+        const dy = targetY - player.y;
+        const distTiles = Math.hypot(dx, dy) / TILE_SIZE;
+        const screenAngle = Math.atan2(dx, -dy);
+        drawCompassArrow(screenAngle);
+        document.getElementById('distance').textContent = Math.round(distTiles * 10) + 'م';
+
+        if (player.storyComplete && player.statusTimer <= 0) {
+          storyEl.textContent = 'تم إنقاذك! يمكنك التجول بحرية';
+          storyEl.style.display = 'block';
+        } else if (player.statusTimer <= 0) {
+          storyEl.style.display = 'none';
+        }
+      }
+
+      function movePlayer(dx, dy, dt) {
+        if (!player.alive) return;
+        const stepX = dx * PLAYER_SPEED * dt;
+        const stepY = dy * PLAYER_SPEED * dt;
+        const wasX = player.x, wasY = player.y;
+        const nextX = player.x + stepX;
+        const nextY = player.y + stepY;
+
+        if (canOccupy(nextX, nextY)) {
+          player.x = nextX;
+          player.y = nextY;
+        } else {
+          if (canOccupy(nextX, player.y)) player.x = nextX;
+          if (canOccupy(player.x, nextY)) player.y = nextY;
+        }
+        const dxMoved = player.x - wasX, dyMoved = player.y - wasY;
+        if (Math.abs(dxMoved) + Math.abs(dyMoved) > .01) {
+          player.animDir = Math.abs(dxMoved) > Math.abs(dyMoved) ? (dxMoved < 0 ? 1 : 3) : (dyMoved < 0 ? 2 : 0);
+          player.animDistance = (player.animDistance || 0) + Math.hypot(dxMoved, dyMoved);
+          player.animFrame = 1 + ((player.animDistance / 16 | 0) % 3);
+        }
+      }
+
+      function tryInteract() {
+        if (!player.alive || player.interactCooldown > 0) return;
+        player.interactCooldown = 0.35;
+
+        // Check supplies in visible chunks
+        for (const ch of chunks.values()) {
+          for (const s of ch.supplies) {
+            if (s.collected) continue;
+            const sx = (s.x + 0.5) * TILE_SIZE;
+            const sy = (s.y + 0.5) * TILE_SIZE;
+            if (Math.hypot(sx - player.x, sy - player.y) < TILE_SIZE * 1.6) {
+              s.collected = true;
+              if (s.type === 'water') {
+                player.water = Math.min(100, player.water + 35);
+                showBanner('تم جمع الماء', 2.2);
+              } else {
+                player.food = Math.min(100, player.food + 35);
+                showBanner('تم جمع الطعام', 2.2);
+              }
+              updateHUD();
+              return;
+            }
+          }
+        }
+
+        // Rescue post
+        const rx = (RESCUE_POST.x + 0.5) * TILE_SIZE;
+        const ry = (RESCUE_POST.y + 0.5) * TILE_SIZE;
+        if (Math.hypot(rx - player.x, ry - player.y) < TILE_SIZE * 2.8) {
+          player.water = Math.min(100, player.water + 25);
+          player.food = Math.min(100, player.food + 25);
+          player.health = Math.min(100, player.health + 25);
+          player.storyComplete = true;
+          showBanner('تم إنقاذك! يمكنك التجول بحرية', 4.0);
+          updateHUD();
+          return;
+        }
+
+        if (npcInteract()) updateHUD();
+      }
+
+      function update(dt) {
+        if (!player.alive) return;
+
+        if (player.interactCooldown > 0) player.interactCooldown = Math.max(0, player.interactCooldown - dt);
+        if (player.statusTimer > 0) player.statusTimer = Math.max(0, player.statusTimer - dt);
+
+        let dx = 0, dy = 0;
+        if (keys['w'] || keys['arrowup']) dy -= 1;
+        if (keys['s'] || keys['arrowdown']) dy += 1;
+        if (keys['a'] || keys['arrowleft']) dx -= 1;
+        if (keys['d'] || keys['arrowright']) dx += 1;
+
+        if (joystick.active) {
+          dx += joystick.dx;
+          dy += joystick.dy;
+        }
+
+        player.animFrame = 0;
+        const len = Math.hypot(dx, dy);
+        if (len > 0.01) movePlayer(dx / len, dy / len, dt);
+
+        player.water -= 0.45 * dt;
+        player.food -= 0.35 * dt;
+        if (player.water <= 0) { player.water = 0; player.health -= 1.2 * dt; }
+        if (player.food <= 0) { player.food = 0; player.health -= 0.9 * dt; }
+        if (player.health <= 0) {
+          player.health = 0;
+          player.alive = false;
+          gameOver = true;
+          document.getElementById('game-over').style.display = 'flex';
+        }
+
+        camera.x = player.x - viewWidth / 2;
+        camera.y = player.y - viewHeight / 2;
+        syncChunks(camera.x, camera.y);
+        npcTick(dt);
+        updateHUD();
+      }
+
+      function drawWaterSupply(sx, sy) {
+        ctx.save();
+        ctx.fillStyle = '#29b6f6';
+        ctx.strokeStyle = '#01579b';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - 14);
+        ctx.quadraticCurveTo(sx + 12, sy + 2, sx, sy + 13);
+        ctx.quadraticCurveTo(sx - 12, sy + 2, sx, sy - 14);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawFoodSupply(sx, sy) {
+        ctx.save();
+        ctx.fillStyle = '#ffb74d';
+        ctx.strokeStyle = '#6d4c41';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(sx, sy + 1, 14, 9, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = '#ffe0b2';
+        ctx.beginPath();
+        ctx.moveTo(sx - 7, sy);
+        ctx.lineTo(sx + 7, sy);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawRescueMarker(sx, sy) {
+        ctx.save();
+        ctx.fillStyle = '#2e7d32';
+        ctx.fillRect(sx - TILE_SIZE / 2, sy - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
+        ctx.strokeStyle = '#e8f5e9';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(sx - 14, sy + 16);
+        ctx.lineTo(sx, sy - 14);
+        ctx.lineTo(sx + 14, sy + 16);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 10px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('إنقاذ', sx, sy + 23);
+        ctx.restore();
+      }
+
+      function render() {
+  ctx.clearRect(0, 0, viewWidth, viewHeight);
+
+  const startTx = Math.floor(camera.x / TILE_SIZE) - 1;
+  const startTy = Math.floor(camera.y / TILE_SIZE) - 1;
+  const endTx = startTx + Math.ceil(viewWidth / TILE_SIZE) + 2;
+  const endTy = startTy + Math.ceil(viewHeight / TILE_SIZE) + 2;
+
+  for (let ty = startTy; ty <= endTy; ty++) {
+    for (let tx = startTx; tx <= endTx; tx++) {
+      const sx = tx * TILE_SIZE - camera.x;
+      const sy = ty * TILE_SIZE - camera.y;
+      const tile = getTileTypeAt(tx, ty);
+      if (drawArtTile(tile, tx, ty, sx, sy)) continue;
+      if (tile === 0) {
+        drawSandBase(sx, sy);
+      } else if (tile === 1) {
+        ctx.fillStyle = '#4fa3d1';
+        ctx.fillRect(sx, sy, TILE_SIZE, TILE_SIZE);
+      } else if (tile === 2) {
+        ctx.fillStyle = '#8b7355';
+        ctx.fillRect(sx, sy, TILE_SIZE, TILE_SIZE);
+      } else if (tile === 3) {
+        ctx.fillStyle = '#8b4513';
+        ctx.fillRect(sx, sy, TILE_SIZE, TILE_SIZE);
+      } else if (tile === 4) {
+        drawSandBase(sx, sy);
+        ctx.fillStyle = '#c0c0c0';
+        ctx.fillRect(sx + 4, sy + 8, TILE_SIZE - 8, TILE_SIZE - 16);
+      } else if (tile === 5) {
+        drawSandBase(sx, sy);
+        ctx.fillStyle = '#8b8682';
+        ctx.beginPath();
+        ctx.arc(sx + TILE_SIZE / 2, sy + TILE_SIZE / 2, TILE_SIZE / 2 - 4, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (tile === 6) {
+        drawSandBase(sx, sy);
+        drawRescueMarker(sx + TILE_SIZE / 2, sy + TILE_SIZE / 2);
+      } else {
+        ctx.fillStyle = '#e6b800';
+        ctx.fillRect(sx, sy, TILE_SIZE, TILE_SIZE);
+      }
+    }
+  }
+
+  const visMinTx = startTx, visMaxTx = endTx;
+  const visMinTy = startTy, visMaxTy = endTy;
+
+  for (const ch of chunks.values()) {
+    const chMinTx = ch.cx * CHUNK_SIZE;
+    const chMinTy = ch.cy * CHUNK_SIZE;
+    const chMaxTx = chMinTx + CHUNK_SIZE - 1;
+    const chMaxTy = chMinTy + CHUNK_SIZE - 1;
+    if (chMaxTx < visMinTx || chMinTx > visMaxTx || chMaxTy < visMinTy || chMinTy > visMaxTy) continue;
+
+    for (let i = 0; i < ch.supplies.length; i++) {
+      const s = ch.supplies[i];
+      if (s.collected) continue;
+      if (s.x < visMinTx || s.x > visMaxTx || s.y < visMinTy || s.y > visMaxTy) continue;
+      const sx = (s.x + 0.5) * TILE_SIZE - camera.x;
+      const sy = (s.y + 0.5) * TILE_SIZE - camera.y;
+      if (s.type === 'water') drawWaterSupply(sx, sy);
+      else drawFoodSupply(sx, sy);
+    }
+
+  }
+
+  npcDraw();
+
+  const px = player.x - camera.x;
+  const py = player.y - camera.y;
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  ctx.beginPath();
+  ctx.ellipse(px, py + 12, 14, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,235,166,.7)'; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.ellipse(px, py + 12, 13, 5, 0, 0, Math.PI * 2); ctx.stroke();
+  drawArtPlayer(px, py);
+}
+
+      let lastTime = performance.now();
+      function gameLoop(now) {
+        const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+        lastTime = now;
+        if (!gameOver) update(dt);
+        render();
+        requestAnimationFrame(gameLoop);
+      }
+
+      function clearInputs() {
+        keys = Object.create(null);
+        resetJoystick();
+      }
+
+      window.addEventListener('keydown', (e) => {
+        const key = e.key.toLowerCase();
+        keys[key] = true;
+        if (key === 'e') tryInteract();
+        if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(key)) e.preventDefault();
+      });
+      window.addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
+      window.addEventListener('blur', clearInputs);
+      document.addEventListener('visibilitychange', () => {
+        lastTime = performance.now();
+        if (document.hidden) clearInputs();
+      });
+
+      const joystickArea = document.getElementById('joystick-area');
+      const joystickKnob = document.getElementById('joystick-knob');
+
+      function resetJoystick() {
+        if (joystick.pointerId !== null && joystickArea.hasPointerCapture && joystickArea.hasPointerCapture(joystick.pointerId)) {
+          try { joystickArea.releasePointerCapture(joystick.pointerId); } catch (_) {}
+        }
+        joystick.active = false;
+        joystick.pointerId = null;
+        joystick.dx = 0;
+        joystick.dy = 0;
+        joystickKnob.style.transform = 'translate(-50%, -50%)';
+      }
+
+      function updateJoystick(e) {
+        const rect = joystickArea.getBoundingClientRect();
+        const maxDist = Math.min(rect.width, rect.height) * 0.35;
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        let dx = e.clientX - cx;
+        let dy = e.clientY - cy;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxDist) {
+          dx = (dx / dist) * maxDist;
+          dy = (dy / dist) * maxDist;
+        }
+        joystick.dx = dx / maxDist;
+        joystick.dy = dy / maxDist;
+        joystickKnob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+      }
+
+      joystickArea.addEventListener('pointerdown', (e) => {
+        if (joystick.pointerId !== null) return;
+        e.preventDefault();
+        joystick.pointerId = e.pointerId;
+        joystick.active = true;
+        if (joystickArea.setPointerCapture) {
+          try { joystickArea.setPointerCapture(e.pointerId); } catch (_) {}
+        }
+        updateJoystick(e);
+      });
+
+      joystickArea.addEventListener('pointermove', (e) => {
+        if (!joystick.active || e.pointerId !== joystick.pointerId) return;
+        e.preventDefault();
+        updateJoystick(e);
+      });
+
+      function onJoystickRelease(e) {
+        if (e.pointerId !== joystick.pointerId) return;
+        e.preventDefault();
+        resetJoystick();
+      }
+      joystickArea.addEventListener('pointerup', onJoystickRelease);
+      joystickArea.addEventListener('pointercancel', onJoystickRelease);
+      joystickArea.addEventListener('lostpointercapture', onJoystickRelease);
+
+      const interactBtn = document.getElementById('interact-btn');
+      interactBtn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        tryInteract();
+      });
+
+      document.getElementById('restart-btn').addEventListener('click', () => {
+        clearInputs();
+        player = createPlayer();
+        camera.x = player.x - viewWidth / 2;
+        camera.y = player.y - viewHeight / 2;
+        gameOver = false;
+        document.getElementById('game-over').style.display = 'none';
+        storyEl.style.display = 'none';
+        resetAnchoredSupplies();
+        npcReset();
+        chunks.clear();
+        chunkRange = null;
+        syncChunks(camera.x, camera.y);
+        updateHUD();
+        lastTime = performance.now();
+      });
+
+      document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+      camera.x = player.x - viewWidth / 2;
+      camera.y = player.y - viewHeight / 2;
+      syncChunks(camera.x, camera.y);
+      updateHUD();
+      npcGatherRoster();
+      requestAnimationFrame(gameLoop);
+    })();
+  </script>
+</body>
+</html>
