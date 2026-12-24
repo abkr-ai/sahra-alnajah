@@ -78,6 +78,212 @@
       const RESCUE_POST = { x: 12, y: -18 };
       const MARGIN = 1;
 
+// Stage 2: fixed village facilities. Footprints are separate from walkable entrances.
+const VILLAGE_FACILITIES=(()=>{
+  const SPECS = [
+    { id: 'home-salem', name: 'بيت سالم', kind: 'home', footprint: [[2,-3]], door: [1,-3], solid: true, roles: ['salem'], stock: {food:6,water:6} },
+    { id: 'home-layla', name: 'بيت ليلى', kind: 'home', footprint: [[-3,2]], door: [-3,1], solid: true, roles: ['layla'], stock: {food:6,water:6} },
+    { id: 'home-rana', name: 'بيت رنا', kind: 'home', footprint: [[-2,-3]], door: [-1,-3], solid: true, roles: ['rana'], stock: {food:6,water:6} },
+    { id: 'home-adel', name: 'بيت عادل', kind: 'home', footprint: [[2,3]], door: [1,3], solid: true, roles: ['adel'], stock: {food:6,water:6} },
+    { id: 'market', name: 'السوق', kind: 'market', footprint: [[3,-2]], door: [3,-1], solid: true, roles: ['rana','adel'], stock: {food:12,water:12} },
+    { id: 'well', name: 'البئر', kind: 'well', footprint: [[-3,-2]], door: [-3,-1], solid: true, roles: ['salem'], stock: {water:20} },
+    { id: 'farm', name: 'المزرعة', kind: 'farm', footprint: [[-3,3],[-4,3]], door: [-4,2], solid: false, roles: ['layla'], stock: {food:8} },
+    { id: 'store', name: 'المخزن', kind: 'store', footprint: [[-2,-4]], door: [-1,-4], solid: true, roles: ['rana'], stock: {food:16,water:16,tools:8} },
+    { id: 'workshop', name: 'الورشة', kind: 'workshop', footprint: [[4,-2]], door: [4,-1], solid: true, roles: ['salem'], stock: {tools:6} },
+    { id: 'gathering', name: 'الساحة', kind: 'gathering', footprint: [[3,3]], door: [3,2], solid: false, roles: ['adel'], stock: {} },
+    { id: 'oasis-bank', name: 'ضفة الواحة', kind: 'oasis', footprint: [], door: [-5,-1], solid: false, roles: [], stock: {}, sourceOnly: true }
+  ];
+
+
+  const idMap=Object.create(null), ground=new Map(), entries=new Map(), stock=new Map();
+  const jobs=Object.freeze({'a:salem':'workshop','a:layla':'farm','a:rana':'store','a:adel':'market'});
+  const points=SPECS.flatMap(f=>[...f.footprint,f.door]);
+  const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
+  const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys),stride=y1-y0+1;
+  const limited=(x,y)=>x>=x0&&x<=x1&&y>=y0&&y<=y1;
+  const key=(x,y)=>(x-x0)*stride+y-y0;
+  const descriptions={home:'منزل',market:'مكان البيع والشراء',well:'مصدر ماء القرية',farm:'أرض مخصّصة للزراعة',store:'مكان حفظ المؤن',workshop:'مكان العمل والإصلاح',gathering:'مكان الاجتماع والراحة',oasis:'مصدر ماء طبيعي'};
+  for(const {stock: limits,...spec} of SPECS){
+    const capacity=Object.freeze({...limits});
+    const f=Object.freeze({...spec,capacity,door:Object.freeze(spec.door),footprint:Object.freeze(spec.footprint.map(p=>Object.freeze(p))),roles:Object.freeze(spec.roles),purpose:descriptions[spec.kind]});
+    idMap[f.id]=f;
+    stock.set(f.id,Object.fromEntries(Object.keys(capacity).map(k=>[k,0])));
+    for(const [x,y] of f.footprint)ground.set(key(x,y),f);
+    entries.set(key(...f.door),f);
+  }
+  Object.freeze(idMap);
+  function at(x,y){return limited(x,y)?ground.get(key(x,y)):undefined;}
+  function entrance(x,y){return limited(x,y)?entries.get(key(x,y)):undefined;}
+  function reserved(x,y){return !!(at(x,y)||entrance(x,y));}
+  function list(){return Object.values(idMap);}
+  function access(id){return idMap[id]?.door||null;}
+  function job(key){return jobs[key]||null;}
+  function inventory(id){return stock.has(id)?{...stock.get(id)}:null;}
+  function drawIcon(kind, cx, cy) {
+    ctx.save();
+    switch (kind) {
+      case 'home':
+        ctx.fillStyle = '#6d4c41';
+        ctx.fillRect(cx - 18, cy - 12, 36, 24);
+        ctx.fillStyle = '#3e2723';
+        ctx.beginPath();
+        ctx.moveTo(cx - 22, cy - 12);
+        ctx.lineTo(cx, cy - 26);
+        ctx.lineTo(cx + 22, cy - 12);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#ffe082';
+        ctx.fillRect(cx - 6, cy - 4, 12, 14);
+        break;
+      case 'market':
+        ctx.fillStyle = '#ffb74d';
+        ctx.fillRect(cx - 20, cy - 10, 40, 20);
+        ctx.fillStyle = '#e65100';
+        for (let i = 0; i < 4; i++) ctx.fillRect(cx - 20 + i * 10, cy - 12, 6, 4);
+        ctx.fillStyle = '#fff8e1';
+        ctx.fillRect(cx - 16, cy - 4, 8, 8);
+        ctx.fillRect(cx + 6, cy - 4, 8, 8);
+        break;
+      case 'well':
+        ctx.fillStyle = '#8d6e63';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#29b6f6';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#4e342e';
+        ctx.fillRect(cx - 3, cy - 24, 6, 14);
+        ctx.fillRect(cx - 12, cy - 24, 24, 4);
+        break;
+      case 'farm':
+        ctx.fillStyle = '#558b2f';
+        ctx.fillRect(cx - 24, cy - 14, 48, 28);
+        ctx.fillStyle = '#33691e';
+        for (let r = 0; r < 3; r++) ctx.fillRect(cx - 22, cy - 10 + r * 9, 44, 3);
+        ctx.fillStyle = '#ffca28';
+        for (let r = 0; r < 3; r++) ctx.fillRect(cx - 18 + (r % 2) * 6, cy - 8 + r * 9, 4, 4);
+        break;
+      case 'store':
+        ctx.fillStyle = '#795548';
+        ctx.fillRect(cx - 18, cy - 14, 36, 28);
+        ctx.fillStyle = '#4e342e';
+        ctx.fillRect(cx - 18, cy - 14, 36, 5);
+        ctx.fillStyle = '#ffcc80';
+        ctx.fillRect(cx - 12, cy - 4, 10, 10);
+        ctx.fillRect(cx + 2, cy - 4, 10, 10);
+        break;
+      case 'workshop':
+        ctx.fillStyle = '#455a64';
+        ctx.fillRect(cx - 20, cy - 12, 40, 24);
+        ctx.fillStyle = '#263238';
+        ctx.fillRect(cx - 6, cy - 16, 12, 8);
+        ctx.fillStyle = '#ff7043';
+        ctx.beginPath();
+        ctx.arc(cx - 10, cy + 2, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#cfd8dc';
+        ctx.fillRect(cx + 6, cy - 2, 10, 4);
+        break;
+      case 'gathering':
+        ctx.fillStyle = '#bcaaa4';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 22, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#8d6e63';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffcc80';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'oasis':
+        ctx.strokeStyle = '#29b6f6';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(cx - 14, cy + 6);
+        ctx.quadraticCurveTo(cx, cy - 8, cx + 14, cy + 6);
+        ctx.stroke();
+        ctx.fillStyle = '#33691e';
+        ctx.fillRect(cx - 2, cy - 18, 4, 18);
+        ctx.beginPath();
+        ctx.arc(cx - 8, cy - 18, 8, 0, Math.PI * 2);
+        ctx.arc(cx + 8, cy - 18, 8, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+    }
+    ctx.restore();
+  }
+
+
+  function drawBuilt(f,x,y){
+    const px=(xx,yy,w,h,color)=>{ctx.fillStyle=color;ctx.fillRect(x+xx,y+yy,w,h);};
+    px(4,46,56,13,'#ad8959');
+    if(f.kind==='market'){
+      px(7,46,50,7,'#805431');px(8,27,5,22,'#855a39');px(51,27,5,22,'#855a39');
+      px(6,34,52,11,'#a9683f');px(10,38,44,4,'#6c432b');
+      px(10,12,44,16,'#ac5436');px(6,17,52,14,'#c57148');
+      for(let i=0;i<5;i++)px(7+i*10,18,5,14,'#f2cc89');
+      px(16,34,7,4,'#dbad57');px(25,33,6,5,'#9b7f44');px(41,34,7,4,'#dd9952');
+    }else{
+      const workshop=f.kind==='workshop';
+      px(8,23,48,31,'#b98454');px(11,26,42,24,'#ddad72');
+      px(5,15,54,13,workshop?'#3f635d':'#7d5039');px(9,14,46,5,workshop?'#739184':'#a46b4a');
+      px(22,31,18,23,'#624431');px(26,33,10,21,'#80563a');
+      if(workshop){px(44,12,6,10,'#434949');px(41,10,12,4,'#5e635f');px(43,37,11,4,'#404b4b');px(45,41,5,4,'#404b4b');}
+      else{px(11,41,12,12,'#9e6341');px(12,43,10,2,'#f0c78a');px(43,40,10,13,'#936040');px(44,43,8,2,'#ebbd7c');}
+    }
+  }
+  function draw(tx,ty,sx,sy){
+    const f=at(tx,ty),ent=entrance(tx,ty);
+    if(!f&&!ent)return false;
+    if(f){
+      if(!drawAtlasCell(f.kind==='farm'?3:27,sx,sy,TILE_SIZE,TILE_SIZE))drawSandBase(sx,sy);
+      if(f.kind==='home'){
+        const art=f.id==='home-salem'||f.id==='home-adel'?15:14;
+        if(drawAtlasCell(art,sx+2,sy+2,TILE_SIZE-4,TILE_SIZE-4))return true;
+      }
+      if(f.kind==='market'||f.kind==='store'||f.kind==='workshop')drawBuilt(f,Math.round(sx),Math.round(sy));
+      else drawIcon(f.kind,sx+TILE_SIZE/2,sy+TILE_SIZE/2);
+    }else{
+      const base=getBaseTileType(tx,ty);
+      if(!drawArtTile(base,tx,ty,sx,sy)){
+        if(base===2){ctx.fillStyle='#8b7355';ctx.fillRect(sx,sy,TILE_SIZE,TILE_SIZE);}
+        else drawSandBase(sx,sy);
+      }
+      if(ent.sourceOnly){
+        // Keep oasis ground and collision intact under the bank marker.
+        ctx.fillStyle='#ccf5fa';ctx.fillRect(sx+43,sy+44,8,3);
+        ctx.fillStyle='#2084a7';ctx.fillRect(sx+44,sy+40,6,5);
+      }else{
+        const side=ent.footprint.find(p=>Math.abs(p[0]-tx)+Math.abs(p[1]-ty)===1);
+        if(side){
+          const dx=side[0]-tx,dy=side[1]-ty;
+          const x=Math.round(sx+32+dx*25),y=Math.round(sy+32+dy*25);
+          ctx.fillStyle='#a07548';ctx.fillRect(x-(dx?4:11),y-(dy?3:10),dx?8:22,dy?6:20);
+          ctx.fillStyle='#dfba84';ctx.fillRect(x-(dx?2:9),y-(dy?2:8),dx?4:18,dy?4:16);
+        }
+      }
+    }
+    return true;
+  }
+  let lastId='',lastLook=-Infinity;
+  function inspect(){
+    const tx=Math.floor(player.x/TILE_SIZE),ty=Math.floor(player.y/TILE_SIZE);
+    const f=entrance(tx,ty)||at(tx,ty);if(!f||(!entrance(tx,ty)&&f.solid))return false;
+    if(Math.hypot(player.x/TILE_SIZE-tx-.5,player.y/TILE_SIZE-ty-.5)>.46)return false;
+    if(lastId!==f.id||npcNow-lastLook>2.5){
+      showBanner(f.kind==='home'?f.name:f.name+': '+f.purpose,2.4);
+      lastId=f.id;lastLook=npcNow;
+    }
+    return true;
+  }
+  return {at,entrance,reserved,list,access,job,inventory,draw,inspect};
+})();
+
 // Stage 1: one shared autonomy engine for all roles (villagers, rescuer, generated travelers).
 const NPC_LIFE = (() => {
   const KEY='sahra_npc_life_v2', LEGACY='sahra_npc_life_v1';
@@ -120,10 +326,7 @@ const NPC_LIFE = (() => {
       rescueLine: 'أهلاً بك، نقطة الإنقاذ مؤمّنة. يمكنك التجول بحرية.' }
   ];
 
-  const STATIONS = [
-    { kind: 'water', options: [[3, 1], [-1, 2]], icon: 'water' },
-    { kind: 'food', options: [[-2, 3], [0, -3]], icon: 'food' }
-  ];
+  const STATIONS=[{kind:'water',ids:['well','oasis-bank']},{kind:'food',ids:['store','market']}];
 
 
 
@@ -131,7 +334,7 @@ const NPC_LIFE = (() => {
 
   // BFS scratch: 13x13 region (169 cells).
   const BR = 6, BW = BR * 2 + 1, BP = BW * BW;
-  const queue = new Int16Array(BP), first = new Int16Array(BP), visited = new Uint8Array(BP);
+  const queue=new Int16Array(BP),first=new Int16Array(BP),visited=new Uint8Array(BP),blocked=new Uint8Array(BP);
 
   const records = new Map();       // stable key -> persisted record
   const slots = new Array(ACTIVE_CAP).fill(null); // active slot refs only
@@ -188,10 +391,14 @@ const NPC_LIFE = (() => {
       skills:{farming:pick(8),hunting:pick(9),trade:pick(10),building:pick(12)},needs:[.3,.3,.7,.95,.85,.45]};
     const p={...(named||generated)};
     if(p.kind==='rescuer'){p.center=[x,y];p.radius=2;p.home=[x,y];p.work=[RESCUE_POST.x,RESCUE_POST.y+1];}
+    if(p.kind==='villager'){
+      p.homeId='home-'+slot.key.slice(2);p.workId=VILLAGE_FACILITIES.job(slot.key);
+      p.home=VILLAGE_FACILITIES.access(p.homeId)||p.home;p.work=VILLAGE_FACILITIES.access(p.workId)||p.work;
+    }
     const loc=pt=>resolveIn(p.center,p.radius,pt);
     p.home=loc(p.home);p.work=loc(p.work);
     p.explore=(p.kind==='villager'?[[0,-4],[4,0],[0,4],[-4,0],[2,1],[-1,-3]]:[[x+2,y],[x-2,y],[x,y+2],[x,y-2]]).map(loc);
-    p.stations=p.kind==='villager'?STATIONS.map(row=>row.options.map(loc)):null;
+    p.stations=p.kind==='villager'?STATIONS.map(row=>row.ids.map(VILLAGE_FACILITIES.access)):null;
     return p;
   }
   function isKey(x){return typeof x==='string'&&(NAMED.some(z=>z.stable===x)||/^p:-?\d{1,8},-?\d{1,8}$/.test(x));}
@@ -233,6 +440,7 @@ const NPC_LIFE = (() => {
         const [stable,d]=item;
         const row=validateV1Row(d);if(!row)continue;
         if(stable==='a:musa'||stable.startsWith('p:'))row.coins=0;
+        if(parsed.places!==1)row.resources=[0,0];
         const rations=Array.isArray(d[8])&&d[8].length===2?d[8].slice(0,2).map(v=>int(v,0,2)?v:0):[0,0];
         const contacts=Array.isArray(d[9])?d[9].slice(-6).filter(isKey):[];
         const cycles=int(d[10],0,10000)?d[10]:0;
@@ -254,7 +462,7 @@ const NPC_LIFE = (() => {
       rec.needs = row.need.slice();
       rec.coins = row.coins;
       rec.pos = row.pos;
-      rec.resources = row.resources.slice();
+      rec.resources=[0,0]; // The phase 1 abstract sources moved to physical entrances.
       rec.explored = row.explored;
       rec.met = row.met.slice();
       rec.helped = row.helped.slice();
@@ -299,8 +507,8 @@ const NPC_LIFE = (() => {
       }
       // Keep all fixed and active records first, then as many recent remote records as fit.
       const a=fixed.concat(near,ordinary.reverse());
-      let text=JSON.stringify({v:2,a});
-      while(text.length>MAX_SAVE&&a.length>fixed.length+near.length){a.pop();text=JSON.stringify({v:2,a});}
+      let text=JSON.stringify({v:2,places:1,a});
+      while(text.length>MAX_SAVE&&a.length>fixed.length+near.length){a.pop();text=JSON.stringify({v:2,places:1,a});}
       if(text.length>MAX_SAVE)return;
       if(lifeStorage)lifeStorage.write(text);else localStorage.setItem(KEY,text);
       dirty=false;
@@ -329,7 +537,17 @@ const NPC_LIFE = (() => {
   function route(slot, center, radius, goal) {
     const x = slot.tileX, y = slot.tileY;
     if (!cellOk(center, radius, x, y)) return -1;
-    visited.fill(0);
+    visited.fill(0);blocked.fill(0);
+    // One lightweight occupancy snapshot per planned route, not per BFS edge.
+    const claim=(x,y)=>{
+      const a=x-center[0]+BR,b=y-center[1]+BR;
+      if(a>=0&&a<BW&&b>=0&&b<BW)blocked[b*BW+a]=1;
+    };
+    claim(Math.floor(player.x/TILE_SIZE),Math.floor(player.y/TILE_SIZE));
+    for(const other of slots)if(other&&other!==slot&&other.active){
+      claim(other.tileX,other.tileY);
+      if(other.moving)claim(other.toX,other.toY);
+    }
     let head = 0, tail = 1;
     const start = (y - center[1] + BR) * BW + (x - center[0] + BR);
     queue[0] = start; first[start] = -1; visited[start] = 1;
@@ -345,7 +563,7 @@ const NPC_LIFE = (() => {
         if (!cellOk(center, radius, nx, ny)) continue;
         const next = (ny - center[1] + BR) * BW + (nx - center[0] + BR);
         if (visited[next]) continue;
-        if (k === start && occupied(slot, nx, ny)) continue;
+        if(blocked[next])continue;
         visited[next] = 1;
         first[next] = (k === start) ? d : first[k];
         queue[tail++] = next;
@@ -358,13 +576,14 @@ const NPC_LIFE = (() => {
     const row=profile.stations[type];
     const known = rec.resources[type];
     const block = slot && slot.life && slot.life.blockKind === STATIONS[type].kind && now < slot.life.blockUntil;
-    let best = 0, bestScore = Infinity;
+    let best = -1, bestScore = Infinity;
     for (let j = 0; j < row.length; j++) {
-      const p = row[j];
+      const p=row[j];if(!p)continue;
       const avoid = block && slot.life.blockTarget === j;
       const score = dist(slot.tileX, slot.tileY, p[0], p[1]) - ((known >> j & 1) ? 2.6 : 0) + (avoid ? 18 : 0);
       if (score < bestScore) { bestScore = score; best = j; }
     }
+    if(best<0)return null;
     return { xy: row[best], target: best, known: !!(known >> best & 1) };
   }
 
@@ -379,8 +598,8 @@ const NPC_LIFE = (() => {
 
     if(profile.stations){
       const water=stationFor(rec,profile,0,now,slot),food=stationFor(rec,profile,1,now,slot);
-      add('water',water.xy,1,Math.max(0,thirst-.34)*2.9+(thirst>.82?.65:0),water.target,water.known);
-      add('food',food.xy,1,Math.max(0,hunger-.36)*2.65+(hunger>.84?.55:0),food.target,food.known);
+      if(water)add('water',water.xy,0,Math.max(0,thirst-.34)*2.9+(thirst>.82?.65:0),water.target,water.known);
+      if(food)add('food',food.xy,0,Math.max(0,hunger-.36)*2.65+(hunger>.84?.55:0),food.target,food.known);
     }else{
       const at=[slot.tileX,slot.tileY];
       if(rec.rations[0]>0&&thirst>.38)add('water',at,0,(thirst-.34)*2.9+(thirst>.82?.65:0),-1,false);
@@ -1038,7 +1257,11 @@ function drawArtPlayer(px, py) {
       }
 
       // 0: sand, 1: water, 2: road, 3: wall, 4: car, 5: rock, 6: rescue, 7: village center
-      function getTileType(tx, ty) {
+      function getTileType(tx,ty){
+        const facility=VILLAGE_FACILITIES.at(tx,ty);
+        return facility?.solid?3:getBaseTileType(tx,ty);
+      }
+      function getBaseTileType(tx, ty) {
         const distVillage = Math.hypot(tx - VILLAGE_CENTER.x, ty - VILLAGE_CENTER.y);
         const distRescue = Math.hypot(tx - RESCUE_POST.x, ty - RESCUE_POST.y);
 
@@ -1156,10 +1379,9 @@ function drawArtPlayer(px, py) {
     const s = anchoredSupplies[i];
     const c = chunkOfTile(s.x, s.y);
     if (c.cx === cx && c.cy === cy) {
-      const p = nearestWalkable(s.x, s.y);
-      s.x = p.x; s.y = p.y;
+      if(!isWalkableTile(s.x,s.y))continue;
       supplies.push(s);
-      occupy.add(p.x + ',' + p.y);
+      occupy.add(s.x+','+s.y);
     }
   }
 
@@ -1183,9 +1405,9 @@ function drawArtPlayer(px, py) {
     const type = r() < 0.5 ? 'water' : 'food';
     const tx = cx * CHUNK_SIZE + lx;
     const ty = cy * CHUNK_SIZE + ly;
-    const p = nearestWalkable(tx, ty);
-    const key = p.x + ',' + p.y;
-    if (occupy.has(key)) continue;
+    const p=nearestWalkable(tx,ty);
+    const key=p.x+','+p.y;
+    if(occupy.has(key)||VILLAGE_FACILITIES.reserved(tx,ty)||VILLAGE_FACILITIES.reserved(p.x,p.y))continue;
     if (chunkOfTile(p.x, p.y).cx !== cx || chunkOfTile(p.x, p.y).cy !== cy) continue;
     occupy.add(key);
     supplies.push({ x: p.x, y: p.y, type: type, collected: false });
@@ -1200,7 +1422,7 @@ function drawArtPlayer(px, py) {
     const ty = cy * CHUNK_SIZE + ly;
     const p = nearestWalkable(tx, ty);
     const key = p.x + ',' + p.y;
-    if (!occupy.has(key) && chunkOfTile(p.x, p.y).cx === cx && chunkOfTile(p.x, p.y).cy === cy) {
+    if(!occupy.has(key)&&!VILLAGE_FACILITIES.reserved(tx,ty)&&!VILLAGE_FACILITIES.reserved(p.x,p.y)&&chunkOfTile(p.x,p.y).cx===cx&&chunkOfTile(p.x,p.y).cy===cy){
       occupy.add(key);
       npcs.push({ x: p.x, y: p.y, type: 'wanderer', stableKey: 'p:'+cx+','+cy, name: 'مسافر', msg: 'الطريق شمالاً لنقطة الإنقاذ.' });
     }
@@ -1417,7 +1639,8 @@ function drawArtPlayer(px, py) {
           return;
         }
 
-        if (npcInteract()) updateHUD();
+        if(VILLAGE_FACILITIES.inspect())return;
+        if(npcInteract())updateHUD();
       }
 
       function update(dt) {
@@ -1524,7 +1747,7 @@ function drawArtPlayer(px, py) {
       const sx = tx * TILE_SIZE - camera.x;
       const sy = ty * TILE_SIZE - camera.y;
       const tile = getTileTypeAt(tx, ty);
-      if (drawArtTile(tile, tx, ty, sx, sy)) continue;
+      if(VILLAGE_FACILITIES.draw(tx,ty,sx,sy)||drawArtTile(tile,tx,ty,sx,sy))continue;
       if (tile === 0) {
         drawSandBase(sx, sy);
       } else if (tile === 1) {
