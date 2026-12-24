@@ -26,6 +26,7 @@ function npcInteract(){
     const d=(s.px-player.x)**2+(s.py-player.y)**2;
     if(d<d0){d0=d;best=s;}
   }
+  if(road&&road.phase===2&&(road.px-player.x)**2+(road.py-player.y)**2<d0){showBanner('مرسال: وصلت من القرية بخبر الورشة.',3);return true;}
   if(!best)return false;
   const line=NPC_LIFE.dialogue(best,npcNow);
   if(line)showBanner(line,3.5);
