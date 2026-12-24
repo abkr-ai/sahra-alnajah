@@ -7,12 +7,12 @@
         const nextX = player.x + stepX;
         const nextY = player.y + stepY;
 
-        if (canOccupy(nextX, nextY)) {
+        if (playerFits(nextX,nextY)) {
           player.x = nextX;
           player.y = nextY;
         } else {
-          if (canOccupy(nextX, player.y)) player.x = nextX;
-          if (canOccupy(player.x, nextY)) player.y = nextY;
+          if (playerFits(nextX,player.y)) player.x = nextX;
+          if (playerFits(player.x,nextY)) player.y = nextY;
         }
         const dxMoved = player.x - wasX, dyMoved = player.y - wasY;
         if (Math.abs(dxMoved) + Math.abs(dyMoved) > .01) {
