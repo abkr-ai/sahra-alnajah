@@ -8,7 +8,7 @@
         document.getElementById('game-over').style.display = 'none';
         storyEl.style.display = 'none';
         resetAnchoredSupplies();
-        npcReset();
+        road=undefined;roadMade=0;npcReset();
         chunks.clear();
         chunkRange = null;
         syncChunks(camera.x, camera.y);
