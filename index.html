@@ -818,6 +818,150 @@ const VILLAGE_JOBS = (() => {
 })();
 
 // Stage 1: one shared autonomy engine for all roles (villagers, rescuer, generated travelers).
+const VILLAGE_REL = (() => {
+  const ID_RE = /^(?:a:(?:salem|layla|rana|adel|musa)|p:-?\d{1,8},-?\d{1,8})$/;
+  const FIXED = { 'a:salem': 1, 'a:layla': 1, 'a:rana': 1, 'a:adel': 1, 'a:musa': 1 };
+  const KIND_GAIN = { visit: 1, help: 3, trade: 2 };
+  const KIND_CD = { visit: 16, help: 10, trade: 10 };
+  const MAX_OTHER = 32;
+  const MAX_SCORE = 12;
+  const MAX_FIXED_PAIRS = 10;
+
+  // Map<unorderedKey, { a, b, score, last }> where last is insertion/recency
+  // sequence number (only bumped on accepted events).
+  const bonds = new Map();
+  let seq = 0;
+
+  function isId(x) {
+    return typeof x === 'string' && ID_RE.test(x) && x.length <= 24;
+  }
+
+  function pairKey(a, b) {
+    return a < b ? a + '|' + b : b + '|' + a;
+  }
+
+  function fixedPair(a, b) {
+    return !!(FIXED[a] && FIXED[b]);
+  }
+
+  function lruEvict() {
+    // Evict the least-recently-used non-fixed pair until under MAX_OTHER.
+    let others = 0;
+    for (const rec of bonds.values()) {
+      if (!fixedPair(rec.a, rec.b)) others++;
+    }
+    while (others > MAX_OTHER) {
+      let oldestKey = null, oldestSeq = Infinity;
+      for (const [k, rec] of bonds) {
+        if (fixedPair(rec.a, rec.b)) continue;
+        if (rec.last < oldestSeq) { oldestSeq = rec.last; oldestKey = k; }
+      }
+      if (oldestKey === null) break;
+      bonds.delete(oldestKey);
+      others--;
+    }
+  }
+
+  function fixedPairCount() {
+    let n = 0;
+    for (const rec of bonds.values()) if (fixedPair(rec.a, rec.b)) n++;
+    return n;
+  }
+
+  function score(a, b) {
+    if (!isId(a) || !isId(b) || a === b) return 0;
+    const rec = bonds.get(pairKey(a, b));
+    if (!rec) return 0;
+    return rec.score | 0;
+  }
+
+  function bond(a, b, kind, t) {
+    if (!isId(a) || !isId(b)) return false;
+    if (a === b) return false;
+    if(!Object.prototype.hasOwnProperty.call(KIND_GAIN,kind))return false;
+    if (!Number.isFinite(t) || t < 0) return false;
+    const key = pairKey(a, b);
+    let rec=bonds.get(key);
+    const last=rec?.lastEvent[kind];
+    const cd = KIND_CD[kind];
+    if (last !== undefined && t - last < cd) return false;
+    if (last !== undefined && t < last) return false;
+
+    const isFixed = fixedPair(a, b);
+    if (!rec) {
+      if (isFixed && fixedPairCount() >= MAX_FIXED_PAIRS) return false;
+      rec = { a: a < b ? a : b, b: a < b ? b : a, score:0,last:0,lastEvent:Object.create(null) };
+      bonds.set(key, rec);
+    }
+    const next = rec.score + KIND_GAIN[kind];
+    rec.score = next > MAX_SCORE ? MAX_SCORE : next;
+    rec.last = ++seq;
+    rec.lastEvent[kind]=t;
+    if (!isFixed) lruEvict();
+    return true;
+  }
+
+  function bonus(a, b, kind) {
+    if (!isId(a) || !isId(b) || a === b) return 0;
+    if (kind !== 'visit' && kind !== 'help') return 0;
+    const s = score(a, b);
+    if (s <= 0) return 0;
+    // 0..0.22 linear from 0..12
+    return Math.min(0.22, s * (0.22 / 12));
+  }
+
+  function remembered(a) {
+    if (!isId(a)) return [];
+    const out = [];
+    for (const rec of bonds.values()) {
+      if (rec.a === a) out.push({ id: rec.b, score: rec.score });
+      else if (rec.b === a) out.push({ id: rec.a, score: rec.score });
+    }
+    out.sort((x, y) => y.score - x.score);
+    return out.slice(0, 8).map(e => e.id);
+  }
+
+  const kinds=['visit','help','trade'];
+  function snapshot(t=0){
+    return Array.from(bonds.values()).sort((a,b)=>a.last-b.last).map(r=>[r.a,r.b,r.score,...kinds.map(k=>{
+      const last=r.lastEvent[k];return last===undefined?0:Math.ceil(Math.max(0,Math.min(KIND_CD[k],KIND_CD[k]-(t-last))));
+    })]);
+  }
+
+  function restore(rows,t=0) {
+    if(!Array.isArray(rows)||rows.length>MAX_OTHER+MAX_FIXED_PAIRS||!Number.isFinite(t)||t<0)return false;
+    const seen = new Set();
+    const next = new Map();
+    let fixedCount = 0, otherCount = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!Array.isArray(r) || r.length !== 6) return false;
+      const a = r[0], b = r[1], s = r[2];
+      if (!isId(a) || !isId(b) || a === b) return false;
+      if (!Number.isInteger(s) || s < 0 || s > MAX_SCORE) return false;
+      const key = pairKey(a, b);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      if (fixedPair(a, b)) { fixedCount++; if (fixedCount > MAX_FIXED_PAIRS) return false; }
+      else { otherCount++; if (otherCount > MAX_OTHER) return false; }
+      const lastEvent=Object.create(null);
+      for(let j=0;j<kinds.length;j++){
+        const k=kinds[j],remaining=r[3+j];
+        if(!Number.isInteger(remaining)||remaining<0||remaining>KIND_CD[k])return false;
+        if(remaining)lastEvent[k]=t+remaining-KIND_CD[k];
+      }
+      next.set(key,{a:a<b?a:b,b:a<b?b:a,score:s,last:i+1,lastEvent});
+    }
+    // Commit atomically after full validation.
+    bonds.clear();
+    seq=next.size;
+    for (const [k, v] of next) bonds.set(k, v);
+    return true;
+  }
+
+  return {score,bond,bonus,remembered,snapshot,restore};
+})();
+
 const NPC_LIFE = (() => {
   const KEY='sahra_npc_life_v4', PAYROLL='sahra_npc_life_v3', PREV='sahra_npc_life_v2', LEGACY='sahra_npc_life_v1';
   const ACTIVE_CAP=12, FAR_CAP=48;
@@ -979,7 +1123,7 @@ const NPC_LIFE = (() => {
         const cycles=int(d[10],0,10000)?d[10]:0;
         rows.push({stable,row,rations,contacts,cycles});
       }
-      return rows.length||parsed.a.length===0?{v:parsed.v,rows,jobs:parsed.jobs,eco:parsed.eco,cash:parsed.cash}:null;
+      return rows.length||parsed.a.length===0?{v:parsed.v,rows,jobs:parsed.jobs,eco:parsed.eco,cash:parsed.cash,rel:parsed.rel}:null;
     }
 
     return null;
@@ -1026,6 +1170,7 @@ const NPC_LIFE = (() => {
       if(current?.v===4){
         if(!VILLAGE_ECO.restore(current.eco)||!int(current.cash,0,4057)||cashTotal()!==current.cash){VILLAGE_ECO.disable();VILLAGE_JOBS.disable();}
         else cashBase=current.cash;
+        if(current.rel!==undefined&&!VILLAGE_REL.restore(current.rel,0))VILLAGE_REL.restore([],0);
       }
       if(cashBase===null)cashBase=cashTotal();
     }catch(_){}
@@ -1053,7 +1198,7 @@ const NPC_LIFE = (() => {
       }
       // Keep all fixed and active records first, then as many recent remote records as fit.
       const a=fixed.concat(near,ordinary.reverse());
-      const dto={v:4,places:1,a,jobs:VILLAGE_JOBS.snapshot(),eco:VILLAGE_ECO.snapshot(),cash:cashBase};
+      const dto={v:4,places:1,a,jobs:VILLAGE_JOBS.snapshot(),eco:VILLAGE_ECO.snapshot(),cash:cashBase,rel:VILLAGE_REL.snapshot(npcNow)};
       let text=JSON.stringify(dto);
       while(text.length>MAX_SAVE&&a.length>fixed.length+near.length){a.pop();text=JSON.stringify(dto);}
       if(text.length>MAX_SAVE)return;
@@ -1145,14 +1290,15 @@ const NPC_LIFE = (() => {
     let resourceGap=0;
     if(profile.stations){
       const water=stationFor(rec,profile,0,now,slot),food=stationFor(rec,profile,1,now,slot);
-      if(water&&thirst>.32)add('water',water.xy,0,(thirst-.32)*2.9+(thirst>.82?.65:0),water.site,water.known,water);
-      if(food&&hunger>.34)add('food',food.xy,0,(hunger-.34)*2.65+(hunger>.84?.55:0),food.site,food.known,food);
+      if(water&&thirst>.32)add('water',water.xy,water.buy?1:0,(thirst-.32)*2.9+(thirst>.82?.65:0),water.site,water.known,water);
+      if(food&&hunger>.34)add('food',food.xy,food.buy?1:0,(hunger-.34)*2.65+(hunger>.84?.55:0),food.site,food.known,food);
       resourceGap=Math.max(water?0:thirst,food?0:hunger)*.42;
     }else{
       const at=[slot.tileX,slot.tileY];
       if(rec.rations[0]>0&&thirst>.38)add('water',at,0,(thirst-.34)*2.9+(thirst>.82?.65:0),-1,false);
       if(rec.rations[1]>0&&hunger>.4)add('food',at,0,(hunger-.36)*2.65+(hunger>.84?.55:0),-1,false);
     }
+    if(best&&((thirst>.87&&best.kind==='water')||(hunger>.90&&best.kind==='food')||(thirst>.87&&hunger>.90)))return best;
     const home=profile.home;
 
     add('sleep',home,profile.kind==='villager'?0:1, Math.max(0, .53 - energy) * 3 + (energy < .21 ? .45 : 0) + .13 * t.laziness, -1, false);
@@ -1203,7 +1349,7 @@ const NPC_LIFE = (() => {
     add('explore', exploreSet[ex], 0, .21 + .30 * t.curiosity - .17 * t.laziness - ((rec.explored >> ex & 1) ? .10 : 0), ex, false);
 
     // Visit / help nearby active peers.
-    for (let i = 0; i < slots.length; i++) {
+    if(hunger<.78&&thirst<.78)for (let i = 0; i < slots.length; i++) {
       const peer = slots[i];
       if (!peer || peer === slot || !peer.active) continue;
       const peerProfile = peer.life && peer.life.profile;
@@ -1214,15 +1360,39 @@ const NPC_LIFE = (() => {
       const near = far <= 2;
       const pkey=peer.life.profile.stable,j=NAMED.findIndex(p=>p.stable===pkey);
       const known=rec.contacts.includes(pkey)||(j>=0&&j<4&&rec.met[j]>0);
-      const helped=j>=0&&j<4?rec.helped[j]:0;
-      if((near||known)&&far<=7)add('visit',[peer.tileX,peer.tileY],1,(1-social)*(.32+.46*t.sociability)+(known?.15:0)+Math.min(.18,helped*.06)-far*.028,pkey,known);
-      const aid=peerRec.needs[T]>peerRec.needs[H]?0:1;
-      if(rec.rations[aid]>0&&near&&Math.max(peerRec.needs[H],peerRec.needs[T])>.7&&hunger<.54&&thirst<.54)add('help',[peer.tileX,peer.tileY],1,.3+.42*t.generosity-far*.03,pkey,known);
+      const affection=kind=>VILLAGE_REL.bonus(slot.key,pkey,kind);
+      if((near||known)&&far<=7&&now>=(slot.life.nextVisit||0))add('visit',[peer.tileX,peer.tileY],1,(1-social)*(.32+.46*t.sociability)+(known?.10:0)+affection('visit')-far*.028,pkey,known);
+      const aid=aidKind(peerRec),canAid=aidAvailable(slot,rec,profile,aid);
+      if(canAid&&near&&Math.max(peerRec.needs[H],peerRec.needs[T])>.70&&hunger<.54&&thirst<.54&&now>=(slot.life.nextAid||0))
+        add('help',[peer.tileX,peer.tileY],1,.34+.43*t.generosity+affection('help')-far*.03,pkey,known);
 
     }
     return best;
   }
 
+  function aidKind(rec){return rec.needs[T]>rec.needs[H]?0:1;}
+  function aidAvailable(slot,rec,profile,kind){
+    if(rec.rations[kind]>0)return true;
+    return profile.kind==='villager'&&dist(slot.tileX,slot.tileY,...profile.home)===0&&
+      VILLAGE_ECO.stock(profile.homeId,kind===0?'water':'food')>=2;
+  }
+  function donate(slot,rec,profile,kind){
+    if(!aidAvailable(slot,rec,profile,kind))return false;
+    if(rec.rations[kind]>0){rec.rations[kind]--;return true;}
+    return VILLAGE_ECO.take(profile.homeId,kind===0?'water':'food');
+  }
+  function completedTrade(slot,now){
+    const at=VILLAGE_FACILITIES.access('market');
+    if(!at||dist(slot.tileX,slot.tileY,...at)>1)return;
+    for(const seller of slots){
+      if(!seller||seller===slot||seller.life?.shift!=='market'||dist(seller.tileX,seller.tileY,...at)!==0)continue;
+      if(VILLAGE_REL.bond(seller.key,slot.key,'trade',now)){
+        remember(slot.life.record,seller.life);remember(seller.life.record,slot.life);
+        log(slot.life.record,8);log(seller.life.record,8);
+      }
+      break;
+    }
+  }
   function finish(slot, g, now) {
     const life = slot.life, rec = life.record, profile = life.profile, n = rec.needs;
     life.doing = true;
@@ -1238,7 +1408,7 @@ const NPC_LIFE = (() => {
             life.goal=null;life.doing=false;life.nextTry=now+RETRY_MIN;return;
           }
           if(target>=0){if(!(rec.resources[type]>>target&1))log(rec,type,target);rec.resources[type]|=1<<target;}
-          slot.coins=rec.coins;
+          slot.coins=rec.coins;if(buy)completedTrade(slot,now);
         }else if(rec.rations[type]>0)rec.rations[type]--;else break;
         n[type === 0 ? T : H] = clamp(n[type === 0 ? T : H] - .68);
         slot.state = 'عمل';
@@ -1287,17 +1457,25 @@ const NPC_LIFE = (() => {
         if (!peer || !peer.active || !peer.life || dist(slot.tileX, slot.tileY, peer.tileX, peer.tileY) > 1) {
           life.goal = null; life.doing = false; return;
         }
-        const peerLife = peer.life, peerRec = peerLife.record;
-        remember(rec,peerLife);remember(peerRec,life);log(rec,3);
-        n[C] = clamp(n[C] + .45);
-        peerRec.needs[C] = clamp(peerRec.needs[C] + .31);
-        const aid=peerRec.needs[T]>peerRec.needs[H]?0:1;
-        if(g.kind==='help'&&rec.rations[aid]>0){
-          rec.rations[aid]--;
+        const peerLife=peer.life,peerRec=peerLife.record;
+        if(g.kind==='help'){
+          const aid=aidKind(peerRec);
+          if(now<(life.nextAid||0)||Math.max(peerRec.needs[H],peerRec.needs[T])<=.70||Math.max(n[H],n[T])>=.54||!donate(slot,rec,profile,aid)){
+            life.goal=null;life.doing=false;life.nextTry=now+.7;return;
+          }
+          life.nextAid=now+10;
           const k=aid===0?T:H;peerRec.needs[k]=clamp(peerRec.needs[k]-.48);
           const idx=NAMED.findIndex(p=>p.stable===profile.stable);
           if(idx>=0&&idx<4)peerRec.helped[idx]=Math.min(15,peerRec.helped[idx]+1);log(peerRec,4);
+          VILLAGE_REL.bond(slot.key,peer.key,'help',now);
+        }else{
+          if(now<(life.nextVisit||0)||!VILLAGE_REL.bond(slot.key,peer.key,'visit',now)){
+            life.nextVisit=now+5;life.goal=null;life.doing=false;life.nextTry=now+.7;return;
+          }
+          life.nextVisit=now+10;peerLife.nextVisit=Math.max(peerLife.nextVisit||0,now+5);log(rec,3);
         }
+        remember(rec,peerLife);remember(peerRec,life);
+        n[C]=clamp(n[C]+.45);peerRec.needs[C]=clamp(peerRec.needs[C]+.31);
         t = 2.8; slot.state = 'عمل';
         break;
       }
@@ -1528,6 +1706,9 @@ const NPC_LIFE = (() => {
     if(profile.rescueLine)return profile.name+': '+profile.rescueLine;
     const t = profile.personality;
     const lines = [];
+    const known=VILLAGE_REL.remembered(record.stable).find(key=>VILLAGE_REL.score(record.stable,key)>=3&&NAMED.some(p=>p.stable===key));
+    if(known){const person=NAMED.find(p=>p.stable===known);lines.push('التقيت '+person.name+' من قبل.');}
+    if(record.events.some(e=>e[0]===8))lines.push('سبق أن تبادلت المؤن في السوق.');
     if (t.generosity > .7) lines.push('إذا احتجت شيئاً، اسأل أهل القرية.');
     if (t.greed > .6) lines.push('المؤن غالية هذه الأيام.');
     if (t.curiosity > .7) lines.push('هل رأيت شيئاً جديداً في الصحراء؟');
