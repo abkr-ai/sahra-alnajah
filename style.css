@@ -1,0 +1,35 @@
+
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a1a; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+    #game-container { position: relative; width: 100vw; height: 100vh; height: 100dvh; display: flex; align-items: center; justify-content: center; background: #2c2c2c; }
+    canvas { display: block; width: 100%; height: 100%; background: #c2a06e; cursor: default; }
+    #hud { position: absolute; top: max(8px, env(safe-area-inset-top)); inset-inline: max(8px, env(safe-area-inset-inline-start)) max(8px, env(safe-area-inset-inline-end)); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; pointer-events: none; color: #fff; text-shadow: 1px 1px 2px #000; font-size: 13px; gap: 6px; z-index: 10; }
+    .hud-panel, #compass { background: rgba(0, 0, 0, 0.65); border-radius: 10px; padding: 5px 9px; display: flex; align-items: center; gap: 6px; pointer-events: none; border: 1px solid rgba(255, 255, 255, 0.22); }
+    .stat { display: flex; align-items: center; gap: 3px; }
+    .stat-label { font-size: 11px; font-weight: 600; white-space: nowrap; }
+    .stat-bar { width: 46px; height: 7px; background: #333; border-radius: 4px; overflow: hidden; }
+    .stat-fill { height: 100%; border-radius: 4px; }
+    #compass-arrow { width: 18px; height: 18px; display: block; background: transparent; }
+    #distance { font-size: 11px; font-weight: 600; white-space: nowrap; }
+    #compass-label { font-size: 11px; font-weight: 600; color: #a5d6a7; white-space: nowrap; }
+    #controls-left { position: absolute; bottom: max(20px, env(safe-area-inset-bottom)); left: max(20px, env(safe-area-inset-left)); z-index: 20; pointer-events: none; }
+    #joystick-area { width: 100px; height: 100px; background: rgba(255, 255, 255, 0.15); border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.3); position: relative; pointer-events: auto; }
+    #joystick-knob { width: 44px; height: 44px; background: rgba(255, 255, 255, 0.65); border-radius: 50%; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); pointer-events: none; border: 1px solid rgba(255, 255, 255, 0.85); }
+    #interact-btn { position: absolute; bottom: max(28px, env(safe-area-inset-bottom)); right: max(28px, env(safe-area-inset-right)); width: 70px; height: 70px; border-radius: 50%; background: rgba(255, 200, 50, 0.88); border: 3px solid #fff; color: #1a1a1a; font-size: 16px; font-weight: bold; display: flex; align-items: center; justify-content: center; pointer-events: auto; cursor: pointer; z-index: 20; }
+    #interact-btn:active { transform: scale(0.92); }
+    #instructions, #story-status { position: absolute; left: 50%; transform: translateX(-50%); color: #fff; padding: 6px 14px; border-radius: 20px; pointer-events: none; white-space: nowrap; z-index: 15; max-width: 94vw; overflow: hidden; text-overflow: ellipsis; }
+    #instructions { bottom: max(16px, env(safe-area-inset-bottom)); background: rgba(0, 0, 0, 0.72); font-size: 12px; border: 1px solid rgba(255, 255, 255, 0.2); }
+    #story-status { top: calc(max(8px, env(safe-area-inset-top)) + 52px); background: rgba(0, 90, 0, 0.88); font-size: 13px; border: 1px solid #4caf50; display: none; }
+    #game-over { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.85); display: none; flex-direction: column; align-items: center; justify-content: center; color: #fff; z-index: 100; gap: 20px; }
+    #game-over h1 { font-size: 32px; color: #ff6b6b; }
+    #restart-btn { padding: 14px 40px; font-size: 20px; background: #e6b800; border: none; border-radius: 30px; font-weight: bold; cursor: pointer; color: #1a1a1a; }
+    @media (max-width: 600px) {
+      .hud-panel, #compass { font-size: 10px; padding: 4px 6px; gap: 4px; }
+      .stat-label { font-size: 10px; }
+      .stat-bar { width: 30px; height: 6px; }
+      #joystick-area { width: 84px; height: 84px; }
+      #joystick-knob { width: 38px; height: 38px; }
+      #interact-btn { width: 62px; height: 62px; font-size: 14px; }
+      #instructions { font-size: 10px; bottom: calc(max(12px, env(safe-area-inset-bottom)) + 86px); }
+    }
+  #story-status { white-space: normal; text-align: center; max-width: min(92vw, 480px); width: max-content; line-height: 1.35; }

@@ -4,7 +4,9 @@
 
 ## التشغيل
 
-افتح `index.html` في متصفح حديث. اللعبة كاملة في هذا الملف، وتعمل بلا اتصال بعد تنزيله. لا تحتاج إلى تثبيت أو خادم أو مكتبات خارجية.
+نزّل المشروع وفك ضغطه، ثم افتح `index.html` في متصفح حديث. أبقِ `style.css` و`game.js` بجوار `index.html`. تعمل اللعبة من هذه الملفات دون اتصال، ولا تحتاج إلى تثبيت أو خادم أو مكتبات خارجية.
+
+عند تعديل مصدر JavaScript داخل `js/`، شغّل `node build.cjs` لتحديث `game.js` و`node build.cjs --check` للتحقق من مطابقته للمصدر. راجع [خريطة الأنظمة](ARCHITECTURE.md) قبل تغيير ترتيب التحميل.
 
 - الهاتف: حرّك عصا التحكم على الشاشة، واضغط «تفاعل» بجوار شخصية أو على مدخل أحد الأماكن.
 - الكمبيوتر: استخدم الأسهم أو `WASD` للحركة، و`E` للتفاعل.
@@ -49,7 +51,7 @@
 
 ## الرسومات
 
-الرسومات المدرجة أدناه مضمّنة في `index.html` وتظل خاضعة لترخيص [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/):
+الرسومات المدرجة أدناه مضمّنة في ملف اللعبة `game.js`، ومصدرها داخل `js/render/sprites.js`. تظل خاضعة لترخيص [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/):
 
 - [Puny Characters](https://opengameart.org/content/puny-characters) و[Puny World](https://opengameart.org/content/16x16-puny-world-tileset)، من Shade (Merchant Shade): الشخصيات ورسومات المباني والطبيعة.
 - [SandDesertTileSet16x16](https://opengameart.org/content/sanddeserttileset16x16)، من GrumpyDiamond: الصبّار والشجيرات، مع تعديل الألوان.
