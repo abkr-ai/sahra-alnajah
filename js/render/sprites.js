@@ -17,8 +17,8 @@ function npcDrawCue(cue,x,y){
 }
 function npcDraw(){
   if(viewWidth<1||viewHeight<1)return;
-  for(const s of npcSlots){
-    if(!s.active)continue;
+  for(let i=-1;i<npcSlots.length;i++){
+    const s=i<0?road:npcSlots[i];if(!s?.active)continue;
     const x=s.px-camera.x,y=s.py-camera.y;
     if(x<-30||x>viewWidth+30||y<-34||y>viewHeight+34)continue;
     drawNpc(s,x,y);

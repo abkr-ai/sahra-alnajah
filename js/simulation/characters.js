@@ -12,27 +12,27 @@ const NPC_LIFE = (() => {
   // Fixed named residents. Routes are local to each profile center (home tile).
   // Coordinates are anchored to the existing village and rescue stations.
   const NAMED = [
-    { stable: 'a:salem', name: 'سالم', role: 'جامع مؤن', age: 58,
+    { stable: 'a:salem', name: 'سالم', role: 'جامع مؤن',
       home: [2, -1], work: [3, -2], center: [0, 0], radius: 6,
       personality: { courage: .48, laziness: .48, generosity: .78, greed: .25, curiosity: .36, sociability: .69 },
       skills: { farming: .70, hunting: .75, trade: .36, building: .42 },
       needs: [.48, .24, .74, .98, .86, .25], kind: 'villager' },
-    { stable: 'a:layla', name: 'ليلى', role: 'مزارعة', age: 31,
+    { stable: 'a:layla', name: 'ليلى', role: 'مزارعة',
       home: [-2, 1], work: [-3, 2], center: [0, 0], radius: 6,
       personality: { courage: .50, laziness: .26, generosity: .62, greed: .30, curiosity: .45, sociability: .82 },
       skills: { farming: .92, hunting: .29, trade: .55, building: .47 },
       needs: [.24, .34, .66, .99, .90, .47], kind: 'villager' },
-    { stable: 'a:rana', name: 'رنا', role: 'أمينة المؤن', age: 24,
+    { stable: 'a:rana', name: 'رنا', role: 'أمينة المؤن',
       home: [-1, -2], work: [-2, -1], center: [0, 0], radius: 6,
       personality: { courage: .66, laziness: .22, generosity: .49, greed: .71, curiosity: .59, sociability: .60 },
       skills: { farming: .48, hunting: .41, trade: .88, building: .69 },
       needs: [.27, .62, .77, .99, .88, .51], kind: 'villager' },
-    { stable: 'a:adel', name: 'عادل', role: 'كشّاف', age: 41,
+    { stable: 'a:adel', name: 'عادل', role: 'كشّاف',
       home: [1, 2], work: [3, 0], center: [0, 0], radius: 6,
       personality: { courage: .89, laziness: .32, generosity: .43, greed: .33, curiosity: .91, sociability: .37 },
       skills: { farming: .38, hunting: .90, trade: .38, building: .68 },
       needs: [.28, .28, .34, .95, .84, .62], kind: 'villager' },
-    { stable: 'a:musa', name: 'موسى', role: 'منقذ', age: 34,
+    { stable: 'a:musa', name: 'موسى', role: 'منقذ',
       home: [12, -17], work: [12, -18], center: [12, -18], radius: 6,
       personality: { courage: .85, laziness: .30, generosity: .70, greed: .20, curiosity: .40, sociability: .55 },
       skills: { farming: .25, hunting: .55, trade: .40, building: .75 },
@@ -40,7 +40,6 @@ const NPC_LIFE = (() => {
       rescueLine: 'أهلاً بك، نقطة الإنقاذ مؤمّنة. يمكنك التجول بحرية.' }
   ];
 
-  const STATIONS=[{kind:'water',ids:['well','oasis-bank']},{kind:'food',ids:['store','market']}];
 
 
 
@@ -64,7 +63,7 @@ const NPC_LIFE = (() => {
     const n = profile.needs || [.45, .45, .7, 1, .9, .5];
     return {
       v: 2,
-      name: profile.name, stable: profile.stable, kind: profile.kind,
+      stable: profile.stable, kind: profile.kind,
       needs: n.slice(),
       coins: 0,
       pos: null,               // last known world tile [x,y]
@@ -76,8 +75,6 @@ const NPC_LIFE = (() => {
       contacts: [], rations: profile.kind==='villager'?[0,0]:[2,2], cycles: 0
     };
   }
-
-  function stableForNamed(profile) { return profile.stable; }
 
   function cellOk(center, radius, x, y) {
     if (!int(x, center[0] - radius, center[0] + radius)) return false;
@@ -99,20 +96,20 @@ const NPC_LIFE = (() => {
     const pick=salt=>npcSeed01(slot.id,salt);
     const first=['نادر','خالد','ياسر','حازم','سمير','باسم','مازن','راشد'];
     const second=['الرحّال','السائر','الدليل','الرفيق','الخبير','المرشد','الجوال','المتجوّل'];
-    const generated={stable:key,name:first[Math.floor(pick(1)*8)]+' '+second[Math.floor(pick(21)*8)],role:'دليل طريق',age:23+Math.floor(pick(11)*46),
+    const generated={stable:key,name:first[Math.floor(pick(1)*8)]+' '+second[Math.floor(pick(21)*8)],role:'دليل طريق',
       center:[x,y],radius:4,home:[x,y],work:[x+(pick(17)>.5?2:-2),y],kind:'wanderer',
       personality:{courage:.3+.6*pick(2),laziness:.2+.5*pick(3),generosity:.3+.6*pick(4),greed:.2+.6*pick(5),curiosity:.5+.5*pick(6),sociability:.3+.5*pick(7)},
       skills:{farming:pick(8),hunting:pick(9),trade:pick(10),building:pick(12)},needs:[.3,.3,.7,.95,.85,.45]};
     const p={...(named||generated)};
     if(p.kind==='rescuer'){p.center=[x,y];p.radius=2;p.home=[x,y];p.work=[RESCUE_POST.x,RESCUE_POST.y+1];}
     if(p.kind==='villager'){
-      p.homeId='home-'+slot.key.slice(2);p.workId=VILLAGE_FACILITIES.job(slot.key);
-      p.home=VILLAGE_FACILITIES.access(p.homeId)||p.home;p.work=VILLAGE_FACILITIES.access(p.workId)||p.work;
+      p.homeId='home-'+slot.key.slice(2);
+      p.home=VILLAGE_FACILITIES.access(p.homeId)||p.home;p.work=VILLAGE_FACILITIES.access(VILLAGE_FACILITIES.job(slot.key))||p.work;
     }
     const loc=pt=>resolveIn(p.center,p.radius,pt);
     p.home=loc(p.home);p.work=loc(p.work);
     p.explore=(p.kind==='villager'?[[0,-4],[4,0],[0,4],[-4,0],[2,1],[-1,-3]]:[[x+2,y],[x-2,y],[x,y+2],[x,y-2]]).map(loc);
-    p.stations=p.kind==='villager'?STATIONS.map(row=>row.ids.map(VILLAGE_FACILITIES.access)):null;
+    p.stations=p.kind==='villager';
     return p;
   }
 // @section absence
@@ -147,7 +144,7 @@ const NPC_LIFE = (() => {
       const rec=getRecord(p),pos=rec.pos&&cellOk(p.center,p.radius,...rec.pos)?rec.pos.slice():p.home.slice();
       return {p,rec,pos,life:{},waiting:null};
     });
-    const result={shifts:0,bought:0,served:0,steps:0};
+    const result={shifts:0,bought:0};
     function step(v,dt,t){
       const {p,rec}=v,n=rec.needs,key=p.stable;
       n[H]=clamp(n[H]+.006*dt);n[T]=clamp(n[T]+.009*dt);n[E]=clamp(n[E]-.003*dt);
@@ -165,7 +162,7 @@ const NPC_LIFE = (() => {
           if(w.kind==='need'){
             const src=w.data,kind=w.type===0?'water':'food';
             if(src.buy?VILLAGE_ECO.buy(rec,kind):VILLAGE_ECO.take(src.site,kind)){
-              n[w.type===0?T:H]=clamp(n[w.type===0?T:H]-.68);if(src.buy)result.bought++;else result.served++;
+              n[w.type===0?T:H]=clamp(n[w.type===0?T:H]-.68);if(src.buy)result.bought++;
             }
           }else if(w.kind==='rest'){
             n[E]=clamp(n[E]+.48);n[S]=clamp(n[S]+.28);
@@ -217,7 +214,7 @@ const NPC_LIFE = (() => {
       }
       if(n[E]<.76)plan('rest',p.home,null);
     }
-    try{result.steps=VILLAGE_TIME.run(seconds,crew,step);}finally{VILLAGE_JOBS.cancelAll();}
+    try{VILLAGE_TIME.run(seconds,crew,step);}finally{VILLAGE_JOBS.cancelAll();}
     // Sparse remote records use a single statistics pass with no economic actions.
     advanceStats(seconds,new Set(crew.map(v=>v.p.stable)));
     return result;
@@ -270,6 +267,7 @@ const NPC_LIFE = (() => {
   function log(rec,k,v=0){if(rec.events.length===8)rec.events.shift();rec.events.push([k,v]);}
 
   function occupied(slot, x, y) {
+    if(slot&&!slot.named&&roadTouches(x,y))return true;
     if (Math.floor(player.x / TILE_SIZE) === x && Math.floor(player.y / TILE_SIZE) === y) return true;
     for (let i = 0; i < slots.length; i++) {
       const other = slots[i];
@@ -289,6 +287,7 @@ const NPC_LIFE = (() => {
       if(a>=0&&a<BW&&b>=0&&b<BW)blocked[b*BW+a]=1;
     };
     claim(Math.floor(player.x/TILE_SIZE),Math.floor(player.y/TILE_SIZE));
+    if(!slot.named&&road){claim(road.x,road.y);claim(road.nx,road.ny);}
     for(const other of slots)if(other&&other!==slot&&other.active){
       claim(other.tileX,other.tileY);
       if(other.moving)claim(other.toX,other.toY);
@@ -464,7 +463,7 @@ const NPC_LIFE = (() => {
             life.goal=null;life.doing=false;life.nextTry=now+RETRY_MIN;return;
           }
           if(target>=0){if(!(rec.resources[type]>>target&1))log(rec,type,target);rec.resources[type]|=1<<target;}
-          slot.coins=rec.coins;if(buy)completedTrade(slot,now);
+          if(buy)completedTrade(slot,now);
         }else if(rec.rations[type]>0)rec.rations[type]--;else break;
         n[type === 0 ? T : H] = clamp(n[type === 0 ? T : H] - .68);
         slot.state = 'عمل';
@@ -480,7 +479,7 @@ const NPC_LIFE = (() => {
       }
       case 'buy-tool': {
         const at=VILLAGE_FACILITIES.access('market');
-        if(at&&dist(slot.tileX,slot.tileY,...at)<=1&&VILLAGE_ECO.buyTool(rec)){slot.coins=rec.coins;completedTrade(slot,now);dirty=true;}
+        if(at&&dist(slot.tileX,slot.tileY,...at)<=1&&VILLAGE_ECO.buyTool(rec)){completedTrade(slot,now);dirty=true;}
         life.goal=null;life.doing=false;life.nextTry=now+.6;return;
       }
       case 'use-tool': {
@@ -511,7 +510,6 @@ const NPC_LIFE = (() => {
         return;
       }
       case 'patrol': {
-        slot.coins=rec.coins;
         n[E] = clamp(n[E] - .08); n[H] = clamp(n[H] + .026);
         life.lastWorked = now;
         t = 3 + 1.4 * profile.personality.laziness;
@@ -566,13 +564,10 @@ const NPC_LIFE = (() => {
       // Already bound to another slot; do not duplicate lifetime state.
       return false;
     }
-    const rec=getRecord(profile);rec.name=profile.name;
+    const rec=getRecord(profile);
     // Freeze identity fields.
     slot.name = profile.name;
     slot.type = profile.kind;
-    slot.role=profile.role;slot.trait=profile.personality.curiosity>.66?'فضولي':profile.personality.sociability>.65?'اجتماعي':'هادئ';
-    slot.homeX = profile.home[0]; slot.homeY = profile.home[1];
-    slot.anchorX = profile.center[0]; slot.anchorY = profile.center[1];
 
     const radius = profile.radius;
     const center = profile.center;
@@ -587,9 +582,7 @@ const NPC_LIFE = (() => {
     if(!pos){trim();return false;}
     slot.tileX=slot.toX=slot.fromX=pos[0];slot.tileY=slot.toY=slot.fromY=pos[1];
     slot.px=(pos[0]+.5)*TILE_SIZE;slot.py=(pos[1]+.5)*TILE_SIZE;
-    const index = NAMED.findIndex(p => p.name === profile.name);
     slot.life = {
-      index,
       profile, record: rec,
       due:now+.18+npcSeed01(slot.id,25)*.8,nextTry:now+.18+npcSeed01(slot.id,25)*.8,
       goal: null, until: 0, doing: false,
@@ -598,8 +591,6 @@ const NPC_LIFE = (() => {
       shift:null,lastWorked:rec.lastWorked??-99
     };
     slot.state='راحة';slot.cycles=rec.cycles;rec.pos=[slot.tileX,slot.tileY];
-    slot.coins = rec.coins;
-    slot.energy = rec.needs[E];
     slot.speed = 76 + 13 * profile.personality.curiosity + 10 * (1 - profile.personality.laziness);
     let placed = false;
     for (let i = 0; i < slots.length; i++) if (slots[i] === null) { slots[i] = slot; placed = true; break; }
@@ -636,7 +627,6 @@ const NPC_LIFE = (() => {
     n[C]=clamp(n[C]-dt*(resident?.008:.015));
     n[S]=clamp(n[S]+dt*(sheltered?.08:terrain===2?.018:-.03));
     n[V]=clamp(n[V]+dt*(n[H]>.9||n[T]>.9?-.035:(sheltered&&n[E]>.38&&n[H]<.72&&n[T]<.72?.015:0)));
-    slot.energy = n[E];
     dirty = true;
   }
 
@@ -658,10 +648,11 @@ const NPC_LIFE = (() => {
       (rec.needs[H]>.90&&(profile.stations?stationFor(rec,profile,1,now,slot):rec.rations[1]>0));
     if(life.shift){
       if(urgent||rec.needs[E]<.16)VILLAGE_JOBS.cancel(slot.key);
+      const tools=life.shift==='workshop'?VILLAGE_ECO.stock('workshop','tools'):-1;
       const result=VILLAGE_JOBS.settle(slot.key,slot.tileX,slot.tileY,rec,now);
       if(result==='running'){life.nextTry=now+.25;return true;}
       if(result==='done'){
-        slot.coins=rec.coins;
+        if(tools>=0&&VILLAGE_ECO.stock('workshop','tools')>tools)roadMade++;
         rec.needs[E]=clamp(rec.needs[E]-.09);rec.needs[H]=clamp(rec.needs[H]+.025);
         log(rec,7,VILLAGE_JOBS.indexOf(life.shift));
         life.lastWorked=rec.lastWorked=now;
@@ -799,26 +790,8 @@ const NPC_LIFE = (() => {
     return ICON[life.goal.kind] || null;
   }
 
-  function getState(name) {
-    if (!ready) return null;
-    for (const [key, rec] of records) {
-      if(rec.name===name||key===name||key==='a:'+name) {
-        return { ...rec, goal: activeByKey.get(key)?.life?.goal || null };
-      }
-    }
-    return null;
-  }
-
-  function stats() {
-    return {
-      records: records.size,
-      active: slots.filter(Boolean).length,
-      activeByKey: activeByKey.size
-    };
-  }
-
 // @section roster-and-tick
-  return { bind, detach, think, arrive, bounce, tick, flush, reset, farTick, demote, dialogue, icon, getState, stats, pauseWall, resumeWall, takeAwayNote };
+  return { bind, detach, think, arrive, bounce, tick, flush, reset, farTick, demote, dialogue, icon, occupied, pauseWall, resumeWall, takeAwayNote };
 })();
 
 
@@ -841,11 +814,9 @@ function npcSeed01(id,salt){
 function npcTileWalkable(x,y){return !isSolidAt(x,y);}
 function npcFillFromScene(s,n){
   const x=n.x,y=n.y;
-  s.key=n.stableKey;s.id=npcStableId(s.key);s.name=n.name;s.type=n.type;s.named=s.key.startsWith('a:');s.msg=n.msg;
-  s.homeX=s.anchorX=s.tileX=s.fromX=s.toX=s.lastX=x;
-  s.homeY=s.anchorY=s.tileY=s.fromY=s.toY=s.lastY=y;
+  s.key=n.stableKey;s.id=npcStableId(s.key);s.named=s.key.startsWith('a:');
+  s.tileX=s.fromX=s.toX=x;s.tileY=s.fromY=s.toY=y;
   s.px=(x+.5)*TILE_SIZE;s.py=(y+.5)*TILE_SIZE;s.moving=false;s.stepProgress=0;s.animDir=0;s.animFrame=0;
-  s.state=s.activity='راحة';s.role='';s.duty='';s.trait='';s.energy=.7;s.coins=0;s.cycles=0;s.speed=85;
   s.active=true;s.life=null;s.detail=0;s.coarseAcc=0;
   if(NPC_LIFE.bind(s,npcNow))return true;
   s.active=false;s.life=null;return false;
@@ -856,12 +827,12 @@ function npcStep(s,dt,now){
   const x=d?s.px+dx*step/d:tx,y=d?s.py+dy*step/d:ty;
   if(!canOccupy(x,y)){
     s.px=(s.fromX+.5)*TILE_SIZE;s.py=(s.fromY+.5)*TILE_SIZE;
-    s.moving=false;s.animFrame=0;s.activity=s.state='راحة';
+    s.moving=false;s.animFrame=0;s.state='راحة';
     NPC_LIFE.bounce(s,now);return;
   }
   s.px=x;s.py=y;s.stepProgress+=step;s.animFrame=1+(Math.floor(s.stepProgress/10)%3);
   if(d-step<.01){
-    s.lastX=s.tileX;s.lastY=s.tileY;s.tileX=s.toX;s.tileY=s.toY;
+    s.tileX=s.toX;s.tileY=s.toY;
     s.moving=false;s.animFrame=0;
     NPC_LIFE.arrive(s,now);
   }
@@ -881,6 +852,7 @@ function npcGatherRoster(){
   wanted.sort((a,b)=>rank(a)-rank(b)||(a.x-px)**2+(a.y-py)**2-((b.x-px)**2+(b.y-py)**2));
   const unique=new Map();
   for(const n of wanted){if(!unique.has(n.stableKey))unique.set(n.stableKey,n);if(unique.size>=NPC_POOL_CAP)break;}
+  if(roadEnabled&&unique.size===NPC_POOL_CAP){let tail;for(const k of unique.keys())if(k.startsWith('p:'))tail=k;unique.delete(tail);}
   for(const s of npcSlots){
     if(!s.active||unique.has(s.key))continue;
     NPC_LIFE.detach(s);npcKeyToSlot.delete(s.key);s.active=false;
@@ -891,6 +863,38 @@ function npcGatherRoster(){
     if(npcFillFromScene(free,n))npcKeyToSlot.set(key,free);else npcLastRosterKey='';
   }
 }
+const roadEnabled=true,[gate,bend,end]=/* @road */[7,12,-14];
+let road,roadMade=0;
+const roadPos=x=>(x+.5)*TILE_SIZE;
+function roadTouches(x,y){return road&&(road.x===x&&road.y===y||road.nx===x&&road.ny===y);}
+const apart=(x,y,a,b)=>(x-a)**2+(y-b)**2>=576;
+const playerFits=(x,y)=>(!road||apart(x,y,road.px,road.py))&&canOccupy(x,y);
+function roadTick(dt,now){
+  if(!road){
+    const y=[1,-1].find(y=>canOccupy(roadPos(gate),roadPos(y))&&!NPC_LIFE.occupied(null,gate,y));
+    if(!y)return;
+    road={active:true,type:'wanderer',name:'مرسال',x:gate,y,nx:gate,ny:y,px:roadPos(gate),py:roadPos(y),at:now+60,phase:0};
+  }
+  const r=road;
+  if(r.phase===0){if(now<r.at||roadMade<2)return;r.phase=1;}
+  if(r.phase!==1)return;
+  if(r.x===r.nx&&r.y===r.ny){
+    let x=r.x,y=r.y;
+    if(x===gate&&y)y=0;
+    else if(x<bend)x++;
+    else if(y>end)y--;
+    else{x=[bend+1,bend-1].find(x=>canOccupy(roadPos(x),roadPos(y))&&!NPC_LIFE.occupied(null,x,y));if(!x)return;}
+    if(!canOccupy(roadPos(x),roadPos(y))||NPC_LIFE.occupied(null,x,y))return;
+    r.nx=x;r.ny=y;r.animDir=x>r.x?3:x<r.x?1:y<r.y?2:0;
+  }
+  if(NPC_LIFE.occupied(null,r.nx,r.ny))return;
+  const dx=roadPos(r.nx)-r.px,dy=roadPos(r.ny)-r.py,d=Math.abs(dx+dy),f=d?Math.min(1,85*dt/d):0;
+  const x=r.px+dx*f,y=r.py+dy*f;
+  if(!apart(x,y,player.x,player.y)||!canOccupy(x,y))return;
+  r.px=x;r.py=y;r.animFrame=1+(Math.floor((x+y)/10)%3+3)%3;
+  if(f===1||!d){r.x=r.nx;r.y=r.ny;if(r.y===end&&r.x!==bend){r.phase=2;r.animFrame=0;}}
+}
+
 function npcTick(dt){
   if(!player.alive)return;
   const now=npcNow+=dt;npcRosterAcc+=dt;npcFarAcc+=dt;
@@ -905,10 +909,11 @@ function npcTick(dt){
     if(detail===1){s.coarseAcc+=dt;if(s.coarseAcc<NPC_COARSE_STEP)continue;step=Math.min(.44,s.coarseAcc);}
     else if(s.coarseAcc>0){step=Math.min(.44,dt+s.coarseAcc);}
     s.coarseAcc=0;
-    if(s.moving){s.activity='مشي';npcStep(s,step,now);continue;}
-    NPC_LIFE.think(s,now);s.activity=s.state;
+    if(s.moving){npcStep(s,step,now);continue;}
+    NPC_LIFE.think(s,now);
     s.animFrame=s.state==='عمل'?(Math.floor(now*3)&1):0;
   }
+  if(roadEnabled)roadTick(dt,now);
   if(npcFarAcc>=NPC_FAR_INTERVAL){const elapsed=npcFarAcc;npcFarAcc=0;NPC_LIFE.farTick(elapsed);}
 }
 // @section reset
@@ -925,7 +930,7 @@ npcInitPool();
     for (let i = 0; i < NAMED.length - 1; i++) {
       const profile = NAMED[i];
       const row = parsed.rows[i];
-      const key = stableForNamed(profile);
+      const key = profile.stable;
       if (records.has(key)) continue;
       const rec = defaultRecord(profile);
       rec.needs = row.need.slice();

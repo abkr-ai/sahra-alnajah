@@ -20,7 +20,6 @@
   "js/simulation/characters.js#trim",
   "js/simulation/characters.js#save",
   "js/simulation/characters.js#life",
-  "js/core/events.js#pagehide",
   "js/simulation/characters.js#roster-and-tick",
   "js/render/sprites.js#actor-cues",
   "js/ui/interaction.js#npc",

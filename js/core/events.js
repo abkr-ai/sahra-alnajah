@@ -1,10 +1,3 @@
-// @section pagehide
-  try {
-    if (typeof window !== 'undefined') {
-      window.addEventListener('pagehide',pauseWall);
-    }
-  } catch (_) {}
-
 // @section resize
       window.addEventListener('resize', resizeCanvas);
       window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 120));
