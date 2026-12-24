@@ -37,7 +37,11 @@ try {
   const order = JSON.parse(load('js/order.json'));
   if (!Array.isArray(order) || !order.length) fail('js/order.json must contain a nonempty array');
   const files = new Map(listSources('js').map(file => [file, indexSections(file)]));
-  const output = order.map(item => {
+  const gates=[[7,0],[12,0],[12,-14]]; // two run directions, village gate to rescue approach
+  const [[startX,startY],[turnX,turnY],[endX,endY]]=gates;
+  if(startY!==0||turnY!==startY||endX!==turnX||turnX<=startX||endY>=turnY)fail('road must run east, then north');
+  const routeMarker='/* @road */[7,12,-14]';
+  const joined=order.map(item => {
     if (typeof item !== 'string' || !/^js\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.js(?:#[a-z0-9-]+)?$/.test(item)) fail(`invalid entry: ${item}`);
     const [file, name = '*'] = item.split('#');
     const sections = files.get(file);
@@ -46,6 +50,8 @@ try {
     sections.delete(name);
     return result;
   }).join('');
+  if(joined.split(routeMarker).length!==2)fail('expected one road marker');
+  const output=joined.replace(routeMarker,JSON.stringify([startX,turnX,endY]));
   for (const [file, sections] of files) if (sections.size) fail(`unused sections in ${file}: ${[...sections.keys()].join(', ')}`);
   if (args.length) {
     if (load('game.js') !== output) fail('game.js is out of date; run node build.cjs');
