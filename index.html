@@ -95,7 +95,7 @@ const VILLAGE_FACILITIES=(()=>{
   ];
 
 
-  const idMap=Object.create(null), ground=new Map(), entries=new Map(), stock=new Map();
+  const idMap=Object.create(null),ground=new Map(),entries=new Map();
   const jobs=Object.freeze({'a:salem':'workshop','a:layla':'farm','a:rana':'store','a:adel':'market'});
   const points=SPECS.flatMap(f=>[...f.footprint,f.door]);
   const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
@@ -107,7 +107,7 @@ const VILLAGE_FACILITIES=(()=>{
     const capacity=Object.freeze({...limits});
     const f=Object.freeze({...spec,capacity,door:Object.freeze(spec.door),footprint:Object.freeze(spec.footprint.map(p=>Object.freeze(p))),roles:Object.freeze(spec.roles),purpose:descriptions[spec.kind]});
     idMap[f.id]=f;
-    stock.set(f.id,Object.fromEntries(Object.keys(capacity).map(k=>[k,0])));
+
     for(const [x,y] of f.footprint)ground.set(key(x,y),f);
     entries.set(key(...f.door),f);
   }
@@ -118,7 +118,7 @@ const VILLAGE_FACILITIES=(()=>{
   function list(){return Object.values(idMap);}
   function access(id){return idMap[id]?.door||null;}
   function job(key){return jobs[key]||null;}
-  function inventory(id){return stock.has(id)?{...stock.get(id)}:null;}
+  function inventory(id){const row=VILLAGE_ECO.snapshot().stock?.[id];return row?{...row}:null;}
   function drawIcon(kind, cx, cy) {
     ctx.save();
     switch (kind) {
@@ -277,13 +277,359 @@ const VILLAGE_FACILITIES=(()=>{
     if(Math.hypot(player.x/TILE_SIZE-tx-.5,player.y/TILE_SIZE-ty-.5)>.46)return false;
     if(lastId!==f.id||npcNow-lastLook>2.5){
       const job=VILLAGE_JOBS.status(f.id);
-      const note=job?(job.closed?'العمل متوقف':job.active?'تجري وردية هنا':job.orders&&job.cash>=job.wage?'وردية بأجر '+job.wage:'لا توجد وردية ممولة'):f.purpose;
-      showBanner(f.kind==='home'?f.name:f.name+': '+note,2.4);
+      const stock=inventory(f.id),num=(k)=>stock?.[k]??0;
+      let note=job?(job.closed?'العمل متوقف':job.active?'تجري وردية هنا':job.open?'وردية بأجر '+job.wage:'لا توجد وردية ممولة'):f.purpose;
+      if(f.kind==='market')note='طعام '+num('food')+' بسعر '+VILLAGE_ECO.price('food')+' | ماء '+num('water')+' بسعر '+VILLAGE_ECO.price('water');
+      else if(f.kind==='home'||f.kind==='store'||f.kind==='farm')note='طعام '+num('food')+' | ماء '+num('water');
+      else if(f.kind==='well'||f.kind==='oasis')note='ماء '+num('water');
+      showBanner(f.name+': '+note,2.4);
       lastId=f.id;lastLook=npcNow;
     }
     return true;
   }
   return {at,entrance,reserved,list,access,job,inventory,draw,inspect};
+})();
+
+const VILLAGE_ECO = (() => {
+  // Fixed facility inventory, physical inputs, and the market till.
+  const VERSION = 4;
+  const WAGE_CEILING=999, CASH_CAP=4057;
+  const owns=(x,k)=>Object.prototype.hasOwnProperty.call(x,k);
+  const actor=rec=>rec&&/^(a:salem|a:layla|a:rana|a:adel)$/.test(rec.stable);
+
+  // Immutable specs: caps, prices base, starter stock, production recipes.
+  const CAPS = {
+    'home-salem':  { food: 6,  water: 6 },
+    'home-layla':  { food: 6,  water: 6 },
+    'home-rana':   { food: 6,  water: 6 },
+    'home-adel':   { food: 6,  water: 6 },
+    'market':      { food: 20, water: 20 },
+    'store':       { food: 24, water: 24 },
+    'farm':        { seed: 8,  water: 12, food: 16 },
+    'well':        { water: 30 },
+    'oasis-bank':  { water: 24 },
+    'workshop':    { material: 10, tools: 6 }
+  };
+
+  const BASE_PRICE = {food:3,water:2};
+
+  const STARTER = {
+    'home-salem':  { food: 4, water: 4 },
+    'home-layla':  { food: 4, water: 4 },
+    'home-rana':   { food: 4, water: 4 },
+    'home-adel':   { food: 4, water: 4 },
+    'market':      { food: 6, water: 6 },
+    'store':       { food: 8, water: 8 },
+    'farm':        { seed: 6, water: 8, food: 0 },
+    'well':        { water: 20 },
+    'oasis-bank':  { water: 16 },
+    'workshop':    { material: 6, tools: 0 }
+  };
+
+  // Fixed recipes. Each entry consumes inputs and emits outputs only when
+  // inputs exist and output rooms exist.
+  const RECIPES = {
+    farm: { inputs: { seed: 1, water: 2 }, outputs: { food: 1 } },
+    workshop: { inputs: { material: 1 }, outputs: { tools: 1 } }
+  };
+
+  // Useful allowed routes for move(source,dest,kind).
+  const ROUTES = [
+    ['store', 'market', 'food'],
+    ['store', 'market', 'water'],
+    ['farm', 'store', 'food'],
+    ['well', 'store', 'water'],
+    ['well', 'farm', 'water'],
+    ['workshop', 'store', 'tools']
+  ];
+
+  const state = {
+    v: VERSION,
+    initialized: false,
+    locked: false,
+    stock: Object.create(null),
+    till: 0,
+    demand: Object.create(null),cargo:Object.create(null)
+  };
+
+  function int(v, lo, hi) { return Number.isInteger(v) && v >= lo && v <= hi; }
+  function clampInt(v, lo, hi) { return Math.max(lo, Math.min(hi, v | 0)); }
+
+  function initOnce() {
+    if (state.initialized) return;
+    state.initialized = true;
+    for (const id in CAPS) {
+      state.stock[id] = Object.create(null);
+      for (const kind in CAPS[id]) {
+        state.stock[id][kind] = 0;
+      }
+    }
+    for (const id in STARTER) {
+      for (const kind in STARTER[id]) {
+        if (state.stock[id] && CAPS[id] && CAPS[id][kind] !== undefined) {
+          state.stock[id][kind] = clampInt(STARTER[id][kind], 0, CAPS[id][kind]);
+        }
+      }
+    }
+    state.till = 0;
+    for (const kind in BASE_PRICE) state.demand[kind] = 0;
+  }
+  initOnce();
+
+  function stock(id, kind) {
+    initOnce();
+    if (state.locked) return 0;
+    if (!state.stock[id] || state.stock[id][kind] === undefined) return 0;
+    return state.stock[id][kind];
+  }
+
+  function price(kind) {
+    initOnce();
+    if (state.locked) return 0;
+    if(!owns(BASE_PRICE,kind))return 0;
+    const demand = state.demand[kind] || 0;
+    const base = BASE_PRICE[kind];
+    const amount=stock('market',kind);
+    const p=base+(amount<=2?1:amount>=10?-1:0)+Math.min(2,Math.floor(demand/4));
+    return clampInt(p,1,6);
+  }
+
+  function till() {
+    initOnce();
+    return state.locked ? 0 : state.till;
+  }
+
+  function bumpDemand(kind, n) {
+    if (state.demand[kind] === undefined) return;
+    state.demand[kind] = clampInt(state.demand[kind] + n, 0, 32);
+  }
+
+  function buy(rec, kind) {
+    initOnce();
+    if (state.locked) return false;
+    if(!actor(rec))return false;
+    if (!int(rec.coins, 0, WAGE_CEILING)) return false;
+    if(!owns(BASE_PRICE,kind))return false;
+    const shop = state.stock['market'];
+    if (!shop || shop[kind] === undefined || shop[kind] <= 0) return false;
+    const p = price(kind);
+    if(!p||rec.coins<p||state.till+p>CASH_CAP)return false;
+    rec.coins = rec.coins - p;
+    state.till+=p;
+    shop[kind] = shop[kind] - 1;
+    bumpDemand(kind, 1);
+    return true;
+  }
+
+  function take(source, kind) {
+    initOnce();
+    if (state.locked) return false;
+    const s = state.stock[source];
+    if (!s || s[kind] === undefined || s[kind] <= 0) return false;
+    s[kind] = s[kind] - 1;
+    return true;
+  }
+
+  function room(id,kind){
+    const reserved=Object.values(state.cargo).filter(c=>c[2]===kind&&(c[0]===id||c[1]===id)).length;
+    return CAPS[id][kind]-stock(id,kind)-reserved;
+  }
+  function canProduce(id) {
+    initOnce();
+    if (state.locked) return false;
+    const recipe = RECIPES[id];
+    if (!recipe) return false;
+    const s = state.stock[id];
+    if (!s) return false;
+    for (const k in recipe.inputs) {
+      if ((s[k] || 0) < recipe.inputs[k]) return false;
+    }
+    for (const k in recipe.outputs) {
+      const cap = CAPS[id][k];
+      if (cap === undefined) return false;
+      if(recipe.outputs[k]>room(id,k))return false;
+    }
+    return true;
+  }
+
+  function production(id) {
+    initOnce();
+    if (state.locked) return false;
+    if (!canProduce(id)) return false;
+    const recipe = RECIPES[id];
+    const s = state.stock[id];
+    for (const k in recipe.inputs) s[k] = s[k] - recipe.inputs[k];
+    for (const k in recipe.outputs) s[k] = s[k] + recipe.outputs[k];
+    return true;
+  }
+
+  function routeAllowed(source, dest, kind) {
+    for (let i = 0; i < ROUTES.length; i++) {
+      const r = ROUTES[i];
+      if (r[0] === source && r[1] === dest && r[2] === kind) return true;
+    }
+    return false;
+  }
+
+  function move(source, dest, kind) {
+    initOnce();
+    if (state.locked) return false;
+    if (!routeAllowed(source, dest, kind)) return false;
+    const s = state.stock[source];
+    const d = state.stock[dest];
+    if (!s || !d || s[kind] === undefined || d[kind] === undefined) return false;
+    if (s[kind] <= 0) return false;
+    const cap = CAPS[dest][kind];
+    if(cap===undefined||room(dest,kind)<1)return false;
+    s[kind] = s[kind] - 1;
+    d[kind]++;
+    if(dest==='market')bumpDemand(kind,-1);
+    return true;
+  }
+
+  function canMove(from,to,kind){return routeAllowed(from,to,kind)&&stock(from,kind)>0&&room(to,kind)>0;}
+  function task(id){
+    if(state.locked)return null;
+    if(canProduce(id))return ['make',id];
+    if(id==='farm'&&stock('farm','seed')&&stock('farm','water')<4&&canMove('well','farm','water'))return ['move','well','farm','water'];
+    if(id==='market'){
+      const first=stock('market','food')<=stock('market','water')?'food':'water';
+      for(const kind of [first,first==='food'?'water':'food'])if(canMove('store','market',kind))return ['move','store','market',kind];
+    }
+    if(id==='store'){
+      const candidates=[['farm','store','food'],['well','store','water'],['workshop','store','tools']];
+      const choice=candidates.filter(c=>canMove(...c)).sort((a,b)=>stock(a[1],a[2])-stock(b[1],b[2]))[0];
+      if(choice)return ['move',...choice];
+    }
+    return null;
+  }
+  function cargoFor(key){const c=state.cargo[key];return !state.locked&&c?c.slice():null;}
+  function jobFor(id,key){
+    if(state.locked)return null;
+    const c=state.cargo[key];
+    if(c)return c[1]===id&&stock(id,c[2])<CAPS[id][c[2]]?['deliver',...c]:null;
+    return task(id);
+  }
+  function canWork(id){return task(id)!==null||Object.values(state.cargo).some(c=>c[1]===id&&stock(id,c[2])<CAPS[id][c[2]]);}
+  function pickup(rec,id,from,to,kind){
+    if(!actor(rec)||state.locked||state.cargo[rec.stable]||id!==to||!canMove(from,to,kind))return false;
+    if(!take(from,kind))return false;
+    state.cargo[rec.stable]=[from,to,kind];return true;
+  }
+  function returnCargo(key){
+    const c=cargoFor(key);if(!c||stock(c[0],c[2])>=CAPS[c[0]][c[2]])return false;
+    state.stock[c[0]][c[2]]++;delete state.cargo[key];return true;
+  }
+  function finishWork(id,key){
+    const t=jobFor(id,key);
+    if(!t)return false;
+    if(t[0]==='make')return production(id);
+    if(t[0]!=='deliver')return false;
+    const k=t[3];state.stock[id][k]++;delete state.cargo[key];
+    if(id==='market')bumpDemand(k,-1);
+    return true;
+  }
+
+  function disable(){state.locked=true;return false;}
+
+  function wageFromTill(rec, amount) {
+    initOnce();
+    if (state.locked) return false;
+    if(!actor(rec))return false;
+    if (!int(amount, 1, 50)) return false;
+    if (!int(rec.coins, 0, WAGE_CEILING)) return false;
+    if (rec.coins > WAGE_CEILING - amount) return false;
+    if (state.till < amount) return false;
+    state.till = state.till - amount;
+    rec.coins = rec.coins + amount;
+    return true;
+  }
+
+  function snapshot() {
+    if(state.locked)return {v:VERSION,locked:true};
+    initOnce();
+    const stockRows = {};
+    for (const id in CAPS) {
+      const row = {};
+      for (const kind in CAPS[id]) row[kind] = state.stock[id][kind];
+      stockRows[id] = row;
+    }
+    const demand = {};
+    for (const k in BASE_PRICE) demand[k] = state.demand[k];
+    return {
+      v: VERSION,
+      locked: state.locked,
+      till: state.till,
+      demand: demand,
+      stock: stockRows,cargo:Object.fromEntries(Object.entries(state.cargo).map(([k,c])=>[k,c.slice()]))
+    };
+  }
+
+  function restore(data) {
+    initOnce();
+    if (!data || typeof data !== 'object') return disable();
+    if (data.v !== VERSION) return disable();
+    if(data.locked!==false) return disable();
+    if (!int(data.till, 0, CASH_CAP)) return disable();
+    if (!data.stock || typeof data.stock !== 'object') return disable();
+    if (!data.demand || typeof data.demand !== 'object') return disable();
+
+    // Atomic: build a candidate first, commit only after full validation.
+    const nextStock = {};
+    for (const id in CAPS) {
+      const src = data.stock[id];
+      if (!src || typeof src !== 'object') return disable();
+      nextStock[id] = {};
+      for (const kind in CAPS[id]) {
+        const cap = CAPS[id][kind];
+        const v = src[kind];
+        if (!int(v, 0, cap)) return disable();
+        nextStock[id][kind] = v;
+      }
+      // Reject unknown resource keys in a v4 snapshot.
+      for (const kind in src) {
+        if (!owns(CAPS[id],kind)) return disable();
+      }
+    }
+    for (const id in data.stock) {
+      if (!owns(CAPS,id)) return disable();
+    }
+    const nextDemand = {};
+    for (const k in BASE_PRICE) {
+      const v = data.demand[k];
+      if (!int(v, 0, 32)) return disable();
+      nextDemand[k] = v;
+    }
+    for (const k in data.demand) {
+      if (!owns(BASE_PRICE,k)) return disable();
+    }
+
+    const total=(tree,k)=>Object.values(tree).reduce((a,s)=>a+(s[k]||0),0);
+    const c=data.cargo,nextCargo=Object.create(null);
+    if(!c||typeof c!=='object'||Array.isArray(c)||Object.keys(c).length>4)return disable();
+    for(const [key,trip] of Object.entries(c)){
+      if(!actor({stable:key})||!Array.isArray(trip)||trip.length!==3||!routeAllowed(...trip))return disable();
+      nextCargo[key]=trip.slice();
+    }
+    for(const [id,kinds] of Object.entries(CAPS))for(const [kind,cap] of Object.entries(kinds)){
+      const reserved=Object.values(nextCargo).filter(c=>c[2]===kind&&(c[0]===id||c[1]===id)).length;
+      if(nextStock[id][kind]+reserved>cap)return disable();
+    }
+    const inTransit=k=>Object.values(nextCargo).filter(c=>c[2]===k).length;
+    const fields=['seed','water','food','material','tools'];
+    const made=STARTER.farm.seed-nextStock.farm.seed, repaired=STARTER.workshop.material-nextStock.workshop.material;
+    if(made<0||repaired<0)return disable();
+    const delta={seed:0,water:-2*made,food:made,material:0,tools:repaired};
+    for(const k of fields)if(total(nextStock,k)+inTransit(k)>total(STARTER,k)+delta[k])return disable();
+
+    state.locked = data.locked;
+    state.till = data.till;
+    state.demand = nextDemand;
+    state.stock = nextStock;state.cargo=nextCargo;
+    return true;
+  }
+
+  return {stock,price,till,buy,take,production,canWork,canMove,move,task,cargoFor,jobFor,pickup,returnCargo,finishWork,wageFromTill,snapshot,restore,disable};
 })();
 
 const VILLAGE_JOBS = (() => {
@@ -345,16 +691,15 @@ const VILLAGE_JOBS = (() => {
   function isSiteOpen(id) {
     if(state.locked||!has(SITES,id))return false;
     if (state.closed[id]) return false;
-    if (state.sites[id].orders <= 0) return false;
-    if (state.sites[id].budget < SITES[id].wage) return false;
-    return true;
+    const site=state.sites[id],wage=SITES[id].wage;
+    return VILLAGE_ECO.canWork(id)&&((site.orders>0&&site.budget>=wage)||VILLAGE_ECO.till()>=wage);
   }
 
   function canStart(key, id, coins) {
     initOnce();
     if (!eligible(key)) return false;
     if (OPTIONS[key].indexOf(id) < 0) return false;
-    if (!isSiteOpen(id)) return false;
+    if(!isSiteOpen(id)||!VILLAGE_ECO.jobFor(id,key))return false;
     if (!int(coins, 0, WAGE_CAP)) return false;
     if (coins > WAGE_CAP - SITES[id].wage) return false;
     if (Object.keys(state.active).length >= MAX_ACTIVE) return false;
@@ -376,7 +721,7 @@ const VILLAGE_JOBS = (() => {
 
   function begin(key, id, tx, ty, coins, now) {
     initOnce();
-    if (!canStart(key, id, coins)) return false;
+    if(!canStart(key,id,coins)||VILLAGE_ECO.jobFor(id,key)?.[0]==='move')return false;
     const entrance = accessPoint(id);
     if (!entrance) return false;
     if (entrance.x !== tx || entrance.y !== ty) return false;
@@ -413,10 +758,12 @@ const VILLAGE_JOBS = (() => {
     const wage = SITES[a.id].wage;
     if (rec.coins > WAGE_CAP - wage) { delete state.active[key]; return 'failed'; }
     const site = state.sites[a.id];
-    if (site.budget < wage) { delete state.active[key]; return 'failed'; }
-    if (site.orders <= 0) { delete state.active[key]; return 'failed'; }
+    const local=site.orders>0&&site.budget>=wage;
+    if(!local&&VILLAGE_ECO.till()<wage){cancel(key);return 'failed';}
     delete state.active[key];
-    site.budget-=wage;site.orders--;site.paid+=wage;rec.coins+=wage;
+    if(!VILLAGE_ECO.finishWork(a.id,key))return 'failed';
+    if(local){site.budget-=wage;site.orders--;site.paid+=wage;rec.coins+=wage;}
+    else VILLAGE_ECO.wageFromTill(rec,wage);
     return 'done';
   }
 
@@ -472,7 +819,7 @@ const VILLAGE_JOBS = (() => {
 
 // Stage 1: one shared autonomy engine for all roles (villagers, rescuer, generated travelers).
 const NPC_LIFE = (() => {
-  const KEY='sahra_npc_life_v3', PREV='sahra_npc_life_v2', LEGACY='sahra_npc_life_v1';
+  const KEY='sahra_npc_life_v4', PAYROLL='sahra_npc_life_v3', PREV='sahra_npc_life_v2', LEGACY='sahra_npc_life_v1';
   const ACTIVE_CAP=12, FAR_CAP=48;
   const MAX_SAVE=12000, MAX_ROWS=5+FAR_CAP+ACTIVE_CAP;
   const RETRY_MAX=2.4;
@@ -526,7 +873,7 @@ const NPC_LIFE = (() => {
   const slots = new Array(ACTIVE_CAP).fill(null); // active slot refs only
   const activeByKey = new Map();
   let ready = false, dirty = false, lastFlush = -Infinity;
-  let lastTalk=-Infinity;
+  let lastTalk=-Infinity, cashBase=null;
 
   const clamp = n => Math.min(1, Math.max(0, n));
   const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
@@ -619,7 +966,7 @@ const NPC_LIFE = (() => {
       }
       return { v: 1, rows: out };
     }
-    if((parsed.v===2||parsed.v===3)&&Array.isArray(parsed.a)&&parsed.a.length<=MAX_ROWS){
+    if([2,3,4].includes(parsed.v)&&Array.isArray(parsed.a)&&parsed.a.length<=MAX_ROWS){
       const rows=[];
       for(const item of parsed.a){
         if(!Array.isArray(item)||!isKey(item[0]))continue;
@@ -632,7 +979,7 @@ const NPC_LIFE = (() => {
         const cycles=int(d[10],0,10000)?d[10]:0;
         rows.push({stable,row,rations,contacts,cycles});
       }
-      return rows.length||parsed.a.length===0?{v:parsed.v,rows,jobs:parsed.jobs}:null;
+      return rows.length||parsed.a.length===0?{v:parsed.v,rows,jobs:parsed.jobs,eco:parsed.eco,cash:parsed.cash}:null;
     }
 
     return null;
@@ -671,12 +1018,22 @@ const NPC_LIFE = (() => {
     if(ready)return;ready=true;
     try{
       const read=(key)=>lifeStorage?lifeStorage.read(key):localStorage.getItem(key);
-      const raw=read(KEY),current=parseStored(raw);
-      if(raw&&current?.v!==3)VILLAGE_JOBS.disable();
-      if(current?.v===3)VILLAGE_JOBS.restore(current.jobs);
-      const parsed=current?.v===3?current:parseStored(read(PREV))||parseStored(read(LEGACY));
-      if(parsed?.v===1)applyV1Migration(parsed);else if(parsed?.v===2||parsed?.v===3)applyV2(parsed);
+      const raw=read(KEY),current=parseStored(raw),payroll=read(PAYROLL);
+      const parsed=current?.v===4?current:parseStored(payroll)||parseStored(read(PREV))||parseStored(read(LEGACY));
+      if(parsed?.v===1)applyV1Migration(parsed);else if(parsed)applyV2(parsed);
+      if((raw&&current?.v!==4)||(!raw&&payroll&&parsed?.v!==3)){VILLAGE_JOBS.disable();VILLAGE_ECO.disable();}
+      if(parsed?.v>=3&&!VILLAGE_JOBS.restore(parsed.jobs))VILLAGE_ECO.disable();
+      if(current?.v===4){
+        if(!VILLAGE_ECO.restore(current.eco)||!int(current.cash,0,4057)||cashTotal()!==current.cash){VILLAGE_ECO.disable();VILLAGE_JOBS.disable();}
+        else cashBase=current.cash;
+      }
+      if(cashBase===null)cashBase=cashTotal();
     }catch(_){}
+  }
+  function cashTotal(){
+    const own=NAMED.slice(0,4).reduce((n,p)=>n+(records.get(p.stable)?.coins??defaultRecord(p).coins),0);
+    const reserves=Object.values(VILLAGE_JOBS.snapshot().sites||{}).reduce((n,p)=>n+p.budget,0);
+    return own+reserves+VILLAGE_ECO.till();
   }
   function touchKey(key,rec){records.delete(key);records.set(key,rec);}
   function trim(){
@@ -696,7 +1053,7 @@ const NPC_LIFE = (() => {
       }
       // Keep all fixed and active records first, then as many recent remote records as fit.
       const a=fixed.concat(near,ordinary.reverse());
-      const dto={v:3,places:1,a,jobs:VILLAGE_JOBS.snapshot()};
+      const dto={v:4,places:1,a,jobs:VILLAGE_JOBS.snapshot(),eco:VILLAGE_ECO.snapshot(),cash:cashBase};
       let text=JSON.stringify(dto);
       while(text.length>MAX_SAVE&&a.length>fixed.length+near.length){a.pop();text=JSON.stringify(dto);}
       if(text.length>MAX_SAVE)return;
@@ -762,34 +1119,35 @@ const NPC_LIFE = (() => {
     return -1;
   }
 
-  function stationFor(rec, profile, type, now, slot) {
-    const row=profile.stations[type];
-    const known = rec.resources[type];
-    const block = slot && slot.life && slot.life.blockKind === STATIONS[type].kind && now < slot.life.blockUntil;
-    let best = -1, bestScore = Infinity;
-    for (let j = 0; j < row.length; j++) {
-      const p=row[j];if(!p)continue;
-      const avoid = block && slot.life.blockTarget === j;
-      const score = dist(slot.tileX, slot.tileY, p[0], p[1]) - ((known >> j & 1) ? 2.6 : 0) + (avoid ? 18 : 0);
-      if (score < bestScore) { bestScore = score; best = j; }
+  function stationFor(rec,profile,type,now,slot){
+    const kind=type===0?'water':'food';
+    const choices=[[profile.homeId,false,-1],['market',true,type===1?1:-1]];
+    if(type===0){choices.push(['well',false,0],['oasis-bank',false,1]);}
+    else{choices.push(['farm',false,-1]);}
+    for(const [site,buy,target] of choices){
+      const xy=VILLAGE_FACILITIES.access(site);
+      if(!xy||VILLAGE_ECO.stock(site,kind)<=0||(buy&&rec.coins<VILLAGE_ECO.price(kind)))continue;
+      if(slot.life.blockKind===kind&&now<slot.life.blockUntil&&slot.life.blockTarget===site)continue;
+      return {site,buy,xy,target,known:target>=0&&!!(rec.resources[type]>>target&1)};
     }
-    if(best<0)return null;
-    return { xy: row[best], target: best, known: !!(known >> best & 1) };
+    return null;
   }
 
   function pickGoal(slot, rec, profile, now) {
     const n = rec.needs, t = profile.personality;
     const [hunger, thirst, energy, health, safety, social] = n;
     let best = null;
-    const add = (kind, xy, close, score, target, known) => {
+    const add=(kind,xy,close,score,target,known,source=null)=>{
       if(slot.life.blockKind===kind&&now<slot.life.blockUntil&&!['food','water','work'].includes(kind))score-=.75;
-      if (!best || score > best.score) best = { kind, x: xy[0], y: xy[1], close, score, target, known };
+      if (!best || score > best.score) best = { kind, x: xy[0], y: xy[1], close,score,target,known,source};
     };
 
+    let resourceGap=0;
     if(profile.stations){
       const water=stationFor(rec,profile,0,now,slot),food=stationFor(rec,profile,1,now,slot);
-      if(water)add('water',water.xy,0,Math.max(0,thirst-.34)*2.9+(thirst>.82?.65:0),water.target,water.known);
-      if(food)add('food',food.xy,0,Math.max(0,hunger-.36)*2.65+(hunger>.84?.55:0),food.target,food.known);
+      if(water&&thirst>.32)add('water',water.xy,0,(thirst-.32)*2.9+(thirst>.82?.65:0),water.site,water.known,water);
+      if(food&&hunger>.34)add('food',food.xy,0,(hunger-.34)*2.65+(hunger>.84?.55:0),food.site,food.known,food);
+      resourceGap=Math.max(water?0:thirst,food?0:hunger)*.42;
     }else{
       const at=[slot.tileX,slot.tileY];
       if(rec.rations[0]>0&&thirst>.38)add('water',at,0,(thirst-.34)*2.9+(thirst>.82?.65:0),-1,false);
@@ -801,6 +1159,14 @@ const NPC_LIFE = (() => {
     add('rest',home,profile.kind==='villager'?0:1, Math.max(0, .69 - energy) * 1.15 + .18 * t.laziness, -1, false);
     add('shelter',home,profile.kind==='villager'?0:1, Math.max(0, .60 - safety) * (2.6 - t.courage) + Math.max(0, .75 - health) * 1.25, -1, false);
 
+    const cargo=VILLAGE_ECO.cargoFor(slot.key);
+    if(cargo&&profile.kind==='villager'){
+      const [from,to]=cargo,st=VILLAGE_JOBS.status(to);
+      if(st.closed||!st.open||rec.coins>999-st.wage){
+        const at=VILLAGE_FACILITIES.access(from);
+        if(at)add('return',at,0,.81,to,false,cargo);
+      }
+    }
     const work=profile.work;
     const justWorked = now - (slot.life.lastWorked ?? -99) < 9;
     const skillKey = profile.role.includes('مزارع') || profile.role.includes('مزارعة') ? 'farming'
@@ -815,7 +1181,13 @@ const NPC_LIFE = (() => {
           const id=options[i],at=VILLAGE_FACILITIES.access(id);
           if(!at||!VILLAGE_JOBS.canStart(slot.key,id,rec.coins)||
             (slot.life.blockKind==='work'&&slot.life.blockTarget===id&&now<slot.life.blockUntil))continue;
-          add('work',at,0,workScore-i*.09,id,false);break;
+          const job=VILLAGE_ECO.jobFor(id,slot.key);
+          if(job?.[0]==='move'){
+            const source=VILLAGE_FACILITIES.access(job[1]);
+            if(!source||slot.life.blockKind==='supply'&&slot.life.blockTarget===id&&now<slot.life.blockUntil)continue;
+            add('supply',source,0,workScore+resourceGap-i*.09,id,false,job);
+          }else if(job)add('work',at,0,workScore+resourceGap-i*.09+(job[0]==='deliver'?.17:0),id,false);
+          break;
         }
       }
     }else add('patrol',work,profile.kind==='rescuer'?1:0,workScore-(justWorked?.29:0),-1,false);
@@ -844,7 +1216,8 @@ const NPC_LIFE = (() => {
       const known=rec.contacts.includes(pkey)||(j>=0&&j<4&&rec.met[j]>0);
       const helped=j>=0&&j<4?rec.helped[j]:0;
       if((near||known)&&far<=7)add('visit',[peer.tileX,peer.tileY],1,(1-social)*(.32+.46*t.sociability)+(known?.15:0)+Math.min(.18,helped*.06)-far*.028,pkey,known);
-      if(profile.kind==='villager'&&peerProfile.kind==='villager'&&near&&Math.max(peerRec.needs[H],peerRec.needs[T])>.66&&hunger<.65&&thirst<.65)add('help',[peer.tileX,peer.tileY],1,.28+.46*t.generosity+Math.max(peerRec.needs[H],peerRec.needs[T])*.21-far*.03,pkey,known);
+      const aid=peerRec.needs[T]>peerRec.needs[H]?0:1;
+      if(rec.rations[aid]>0&&near&&Math.max(peerRec.needs[H],peerRec.needs[T])>.7&&hunger<.54&&thirst<.54)add('help',[peer.tileX,peer.tileY],1,.3+.42*t.generosity-far*.03,pkey,known);
 
     }
     return best;
@@ -858,19 +1231,39 @@ const NPC_LIFE = (() => {
     switch (g.kind) {
       case 'water': case 'food': {
         const type = g.kind === 'water' ? 0 : 1;
-        if(g.target<0){if(!rec.rations[type])break;rec.rations[type]--;}
-        else{if(!(rec.resources[type]>>g.target&1))log(rec,type,g.target);rec.resources[type]|=1<<g.target;}
+        if(g.source){
+          const {site,buy,target}=g.source;
+          if(!(buy?VILLAGE_ECO.buy(rec,g.kind):VILLAGE_ECO.take(site,g.kind))){
+            life.blockKind=g.kind;life.blockTarget=site;life.blockUntil=now+RETRY_MAX;
+            life.goal=null;life.doing=false;life.nextTry=now+RETRY_MIN;return;
+          }
+          if(target>=0){if(!(rec.resources[type]>>target&1))log(rec,type,target);rec.resources[type]|=1<<target;}
+          slot.coins=rec.coins;
+        }else if(rec.rations[type]>0)rec.rations[type]--;else break;
         n[type === 0 ? T : H] = clamp(n[type === 0 ? T : H] - .68);
         slot.state = 'عمل';
         break;
       }
       case 'sleep': case 'rest': case 'shelter': {
         n[E] = clamp(n[E] + (g.kind === 'sleep' ? .55 : .23));
-        n[V] = clamp(n[V] + .12);
+        if(n[H]<.72&&n[T]<.72)n[V]=clamp(n[V]+.12);
         n[S] = clamp(n[S] + .47);
         slot.state = g.kind === 'sleep' ? 'نوم' : 'راحة';
         t = g.kind === 'sleep' ? 4.1 : 2.3;
         break;
+      }
+      case 'return': {
+        const cargo=VILLAGE_ECO.cargoFor(slot.key),at=cargo&&VILLAGE_FACILITIES.access(cargo[0]);
+        if(at&&at[0]===slot.tileX&&at[1]===slot.tileY&&VILLAGE_ECO.returnCargo(slot.key))dirty=true;
+        life.goal=null;life.doing=false;life.nextTry=now+RETRY_MIN;return;
+      }
+      case 'supply': {
+        const [,from,to,kind]=g.source;
+        const [x,y]=VILLAGE_FACILITIES.access(from);
+        if(x===slot.tileX&&y===slot.tileY&&VILLAGE_JOBS.canStart(slot.key,g.target,rec.coins)&&VILLAGE_ECO.pickup(rec,g.target,from,to,kind)){
+          const at=VILLAGE_FACILITIES.access(to);life.goal={kind:'work',x:at[0],y:at[1],target:to,close:0,known:false};dirty=true;
+        }else{life.goal=null;life.blockKind='supply';life.blockTarget=g.target;life.blockUntil=now+RETRY_MAX;}
+        life.doing=false;life.nextTry=now+RETRY_MIN;return;
       }
       case 'work': {
         if(VILLAGE_JOBS.begin(slot.key,g.target,slot.tileX,slot.tileY,rec.coins,now)){
@@ -898,10 +1291,10 @@ const NPC_LIFE = (() => {
         remember(rec,peerLife);remember(peerRec,life);log(rec,3);
         n[C] = clamp(n[C] + .45);
         peerRec.needs[C] = clamp(peerRec.needs[C] + .31);
-        if (g.kind === 'help') {
-          const k = peerRec.needs[T] > peerRec.needs[H] ? T : H;
-          peerRec.needs[k] = clamp(peerRec.needs[k] - .24);
-          n[k] = clamp(n[k] + .15);
+        const aid=peerRec.needs[T]>peerRec.needs[H]?0:1;
+        if(g.kind==='help'&&rec.rations[aid]>0){
+          rec.rations[aid]--;
+          const k=aid===0?T:H;peerRec.needs[k]=clamp(peerRec.needs[k]-.48);
           const idx=NAMED.findIndex(p=>p.stable===profile.stable);
           if(idx>=0&&idx<4)peerRec.helped[idx]=Math.min(15,peerRec.helped[idx]+1);log(peerRec,4);
         }
@@ -997,7 +1390,7 @@ const NPC_LIFE = (() => {
     n[E]=clamp(n[E]-(slot.moving?(resident?.021:.037):(resident?.008:.015)));
     n[C]=clamp(n[C]-(resident?.008:.015));
     n[S] = clamp(n[S] + (sheltered ? .08 : terrain === 2 ? .018 : -.03));
-    n[V] = clamp(n[V] + (n[H] > .9 || n[T] > .9 ? -.045 : (sheltered && n[E] > .38 ? .025 : 0)));
+    n[V]=clamp(n[V]+(n[H]>.9||n[T]>.9?-.035:(sheltered&&n[E]>.38&&n[H]<.72&&n[T]<.72?.015:0)));
     slot.energy = n[E];
     dirty = true;
   }
@@ -1016,7 +1409,8 @@ const NPC_LIFE = (() => {
     if(slot.moving)return true;
     if (now < (life.nextTry || 0)) return true;
     const rec = life.record, profile = life.profile;
-    const urgent=(rec.needs[T]>.87&&(profile.stations||rec.rations[0]>0))||(rec.needs[H]>.90&&(profile.stations||rec.rations[1]>0));
+    const urgent=(rec.needs[T]>.87&&(profile.stations?stationFor(rec,profile,0,now,slot):rec.rations[0]>0))||
+      (rec.needs[H]>.90&&(profile.stations?stationFor(rec,profile,1,now,slot):rec.rations[1]>0));
     if(life.shift){
       if(urgent||rec.needs[E]<.16)VILLAGE_JOBS.cancel(slot.key);
       const result=VILLAGE_JOBS.settle(slot.key,slot.tileX,slot.tileY,rec,now);
@@ -1036,6 +1430,7 @@ const NPC_LIFE = (() => {
       life.blockKind='work';life.blockTarget=life.goal.target;life.blockUntil=now+RETRY_MAX;
       life.goal=null;life.doing=false;
     }
+    if(life.goal?.kind==='supply'&&!VILLAGE_JOBS.canStart(slot.key,life.goal.target,rec.coins)){life.goal=null;life.doing=false;}
     const seek=life.goal&&(life.goal.kind==='water'||life.goal.kind==='food');
     if (now < life.until && (!urgent || seek)) return true;
     if(life.doing||(urgent&&!seek)){life.doing=false;life.goal=null;}
