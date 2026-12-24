@@ -36,9 +36,8 @@ const VILLAGE_FACILITIES=(()=>{
   function at(x,y){return limited(x,y)?ground.get(key(x,y)):undefined;}
   function entrance(x,y){return limited(x,y)?entries.get(key(x,y)):undefined;}
   function reserved(x,y){return !!(at(x,y)||entrance(x,y));}
-  function list(){return Object.values(idMap);}
   function access(id){return idMap[id]?.door||null;}
   function job(key){return jobs[key]||null;}
 // @section facility-api
-  return {at,entrance,reserved,list,access,job};
+  return {at,entrance,reserved,access,job};
 })();

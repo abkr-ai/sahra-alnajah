@@ -13,11 +13,11 @@
   { x: 12, y: -14, type: 'water', collected: false }
 ];
       const anchoredNpcs = [
-  { x: 2, y: -2, type: 'villager', name: 'سالم', stableKey: 'a:salem', msg: 'الطريق شمالاً يقود لنقطة الإنقاذ.' },
-  { x: -2, y: 2, type: 'villager', name: 'ليلى', stableKey: 'a:layla', msg: 'الواحة غرب القرية. اجمع الماء والطعام قبل المسير.' },
-  { x: -1, y: -1, type: 'villager', name: 'رنا', stableKey: 'a:rana', msg: 'أرتب المؤن لأهل القرية.' },
-  { x: 1, y: 1, type: 'villager', name: 'عادل', stableKey: 'a:adel', msg: 'أتفقد الطريق قبل أن يغادر المسافرون.' },
-  { x: RESCUE_POST.x + 1, y: RESCUE_POST.y + 1, type: 'rescuer', name: 'موسى', stableKey: 'a:musa', msg: 'أهلاً بك، نقطة الإنقاذ مؤمّنة.' }
+  { x: 2, y: -2, stableKey: 'a:salem' },
+  { x: -2, y: 2, stableKey: 'a:layla' },
+  { x: -1, y: -1, stableKey: 'a:rana' },
+  { x: 1, y: 1, stableKey: 'a:adel' },
+  { x: RESCUE_POST.x + 1, y: RESCUE_POST.y + 1, stableKey: 'a:musa' }
 ];
       function chunkOfTile(tx, ty) {
   return { cx: Math.floor(tx / CHUNK_SIZE), cy: Math.floor(ty / CHUNK_SIZE) };
@@ -104,7 +104,7 @@
     const key = p.x + ',' + p.y;
     if(!occupy.has(key)&&!VILLAGE_FACILITIES.reserved(tx,ty)&&!VILLAGE_FACILITIES.reserved(p.x,p.y)&&chunkOfTile(p.x,p.y).cx===cx&&chunkOfTile(p.x,p.y).cy===cy){
       occupy.add(key);
-      npcs.push({ x: p.x, y: p.y, type: 'wanderer', stableKey: 'p:'+cx+','+cy, name: 'مسافر', msg: 'الطريق شمالاً لنقطة الإنقاذ.' });
+      npcs.push({ x: p.x, y: p.y, stableKey: 'p:'+cx+','+cy });
     }
   }
 
