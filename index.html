@@ -276,7 +276,9 @@ const VILLAGE_FACILITIES=(()=>{
     const f=entrance(tx,ty)||at(tx,ty);if(!f||(!entrance(tx,ty)&&f.solid))return false;
     if(Math.hypot(player.x/TILE_SIZE-tx-.5,player.y/TILE_SIZE-ty-.5)>.46)return false;
     if(lastId!==f.id||npcNow-lastLook>2.5){
-      showBanner(f.kind==='home'?f.name:f.name+': '+f.purpose,2.4);
+      const job=VILLAGE_JOBS.status(f.id);
+      const note=job?(job.closed?'العمل متوقف':job.active?'تجري وردية هنا':job.orders&&job.cash>=job.wage?'وردية بأجر '+job.wage:'لا توجد وردية ممولة'):f.purpose;
+      showBanner(f.kind==='home'?f.name:f.name+': '+note,2.4);
       lastId=f.id;lastLook=npcNow;
     }
     return true;
@@ -284,9 +286,193 @@ const VILLAGE_FACILITIES=(()=>{
   return {at,entrance,reserved,list,access,job,inventory,draw,inspect};
 })();
 
+const VILLAGE_JOBS = (() => {
+  const VERSION = 1;
+  const MAX_ACTIVE = 4;
+  const MIN_SHIFT_SECONDS = 4;
+  const WAGE_CAP = 999;
+
+  // Immutable site specs. Wages, budgets and orders are finite.
+  const SITES = {
+    workshop: { id: 'workshop', kind: 'work', wage: 3, budget: 18, orders: 6 },
+    farm:     { id: 'farm',     kind: 'work', wage: 2, budget: 12, orders: 6 },
+    store:    { id: 'store',    kind: 'work', wage: 2, budget: 16, orders: 8 },
+    market:   { id: 'market',   kind: 'work', wage: 3, budget: 15, orders: 5 }
+  };
+
+  const OPTIONS = {
+    'a:salem': ['workshop', 'store'],
+    'a:layla': ['farm', 'store'],
+    'a:rana':  ['store', 'market'],
+    'a:adel':  ['market', 'store'],
+    'a:musa':  []
+  };
+
+  const state = {
+    v: VERSION,
+    locked:false,
+    closed: {},
+    sites: {},
+    active: Object.create(null),
+    initialized: false
+  };
+
+  function int(v, lo, hi) { return Number.isInteger(v) && v >= lo && v <= hi; }
+  const keys=Object.freeze(Object.keys(SITES));
+  const has=(map,key)=>Object.prototype.hasOwnProperty.call(map,key);
+
+  function initOnce() {
+    if (state.initialized) return;
+    state.initialized = true;
+    for (const k in SITES) {
+      state.sites[k] = { budget: SITES[k].budget, orders: SITES[k].orders, paid: 0 };
+      state.closed[k] = false;
+    }
+  }
+  initOnce();
+
+  function eligible(key) {
+    if (typeof key !== 'string') return false;
+    if(has(OPTIONS,key)&&OPTIONS[key].length>0)return true;
+    return false;
+  }
+
+  function options(key){return eligible(key)?OPTIONS[key].slice():[];}
+  function indexOf(id){return keys.indexOf(id);}
+  function cancelAll(){state.active=Object.create(null);}
+  function disable(){state.locked=true;cancelAll();return false;}
+
+  function isSiteOpen(id) {
+    if(state.locked||!has(SITES,id))return false;
+    if (state.closed[id]) return false;
+    if (state.sites[id].orders <= 0) return false;
+    if (state.sites[id].budget < SITES[id].wage) return false;
+    return true;
+  }
+
+  function canStart(key, id, coins) {
+    initOnce();
+    if (!eligible(key)) return false;
+    if (OPTIONS[key].indexOf(id) < 0) return false;
+    if (!isSiteOpen(id)) return false;
+    if (!int(coins, 0, WAGE_CAP)) return false;
+    if (coins > WAGE_CAP - SITES[id].wage) return false;
+    if (Object.keys(state.active).length >= MAX_ACTIVE) return false;
+    for (const k in state.active) {
+      if (state.active[k].key === key) return false;
+      if (state.active[k].id === id) return false;
+    }
+    return true;
+  }
+
+  function accessPoint(id) {
+    if (typeof VILLAGE_FACILITIES === 'undefined' || !VILLAGE_FACILITIES) return null;
+    try {
+      const p = VILLAGE_FACILITIES.access(id);
+      if (!p || p.length !== 2) return null;
+      return { x: p[0], y: p[1] };
+    } catch (_) { return null; }
+  }
+
+  function begin(key, id, tx, ty, coins, now) {
+    initOnce();
+    if (!canStart(key, id, coins)) return false;
+    const entrance = accessPoint(id);
+    if (!entrance) return false;
+    if (entrance.x !== tx || entrance.y !== ty) return false;
+    if(!Number.isFinite(now)||now<0)return false;
+    state.active[key] = {
+      key: key, id: id, tx: tx, ty: ty,
+      startedAt: now,
+      wage: SITES[id].wage
+    };
+    return true;
+  }
+
+  function cancel(key) {
+    initOnce();
+    if (!state.active[key]) return false;
+    delete state.active[key];
+    return true;
+  }
+
+  function settle(key, tx, ty, rec, now) {
+    initOnce();
+    const a = state.active[key];
+    if (!a) return 'none';
+    if(a.tx!==tx||a.ty!==ty||!Number.isFinite(now)||now<a.startedAt||!isSiteOpen(a.id)){
+      cancel(key);return 'failed';
+    }
+    const elapsed=now-a.startedAt;
+    if(elapsed<MIN_SHIFT_SECONDS)return 'running';
+    const entrance = accessPoint(a.id);
+    if (!entrance) { delete state.active[key]; return 'failed'; }
+    if (entrance.x !== tx || entrance.y !== ty) { delete state.active[key]; return 'failed'; }
+    if (!isSiteOpen(a.id)) { delete state.active[key]; return 'failed'; }
+    if(!rec||rec.stable!==key||!int(rec.coins,0,WAGE_CAP)) { delete state.active[key]; return 'failed'; }
+    const wage = SITES[a.id].wage;
+    if (rec.coins > WAGE_CAP - wage) { delete state.active[key]; return 'failed'; }
+    const site = state.sites[a.id];
+    if (site.budget < wage) { delete state.active[key]; return 'failed'; }
+    if (site.orders <= 0) { delete state.active[key]; return 'failed'; }
+    delete state.active[key];
+    site.budget-=wage;site.orders--;site.paid+=wage;rec.coins+=wage;
+    return 'done';
+  }
+
+  function snapshot() {
+    if(state.locked)return {v:VERSION,locked:true};
+    initOnce();
+    const sites = {};
+    for (const k in state.sites) {
+      sites[k] = { budget: state.sites[k].budget, orders: state.sites[k].orders, paid: state.sites[k].paid };
+    }
+    const closed = {};
+    for (const k in state.closed) closed[k] = !!state.closed[k];
+    return {
+      v: VERSION,
+      locked:state.locked,
+      closed: closed,
+      sites: sites
+    };
+  }
+
+  function restore(data){
+    if(!data||data.v!==VERSION||data.locked!==false||!data.sites||!data.closed)return disable();
+    if(Object.keys(data.sites).length!==keys.length||Object.keys(data.closed).length!==keys.length)return disable();
+    const sites=Object.create(null),closed=Object.create(null);
+    for(const k of keys){
+      const s=data.sites[k],spec=SITES[k];
+      if(!s||!int(s.orders,0,spec.orders)||typeof data.closed[k]!=='boolean')return disable();
+      if(s.budget!==s.orders*spec.wage||s.paid!==(spec.orders-s.orders)*spec.wage)return disable();
+      sites[k]={budget:s.budget,orders:s.orders,paid:s.paid};closed[k]=data.closed[k];
+    }
+    state.sites=sites;state.closed=closed;state.locked=data.locked;cancelAll();return !state.locked;
+  }
+
+  function status(id) {
+    initOnce();
+    if(!has(SITES,id))return null;
+    const s=SITES[id];
+    const site = state.sites[id];
+    return {
+      id: id,
+      open: isSiteOpen(id),
+      wage: s.wage,
+      cash:state.locked?0:site.budget,
+      orders:state.locked?0:site.orders,
+      paid:state.locked?0:site.paid,
+      active:Object.values(state.active).some(j=>j.id===id),
+      closed:state.locked||state.closed[id]
+    };
+  }
+
+  return {options,canStart,begin,settle,cancel,cancelAll,snapshot,restore,status,disable,indexOf};
+})();
+
 // Stage 1: one shared autonomy engine for all roles (villagers, rescuer, generated travelers).
 const NPC_LIFE = (() => {
-  const KEY='sahra_npc_life_v2', LEGACY='sahra_npc_life_v1';
+  const KEY='sahra_npc_life_v3', PREV='sahra_npc_life_v2', LEGACY='sahra_npc_life_v1';
   const ACTIVE_CAP=12, FAR_CAP=48;
   const MAX_SAVE=12000, MAX_ROWS=5+FAR_CAP+ACTIVE_CAP;
   const RETRY_MAX=2.4;
@@ -433,7 +619,7 @@ const NPC_LIFE = (() => {
       }
       return { v: 1, rows: out };
     }
-    if(parsed.v===2&&Array.isArray(parsed.a)&&parsed.a.length<=MAX_ROWS){
+    if((parsed.v===2||parsed.v===3)&&Array.isArray(parsed.a)&&parsed.a.length<=MAX_ROWS){
       const rows=[];
       for(const item of parsed.a){
         if(!Array.isArray(item)||!isKey(item[0]))continue;
@@ -446,7 +632,7 @@ const NPC_LIFE = (() => {
         const cycles=int(d[10],0,10000)?d[10]:0;
         rows.push({stable,row,rations,contacts,cycles});
       }
-      return rows.length||parsed.a.length===0?{v:2,rows}:null;
+      return rows.length||parsed.a.length===0?{v:parsed.v,rows,jobs:parsed.jobs}:null;
     }
 
     return null;
@@ -485,8 +671,11 @@ const NPC_LIFE = (() => {
     if(ready)return;ready=true;
     try{
       const read=(key)=>lifeStorage?lifeStorage.read(key):localStorage.getItem(key);
-      const parsed=parseStored(read(KEY))||parseStored(read(LEGACY));
-      if(parsed?.v===1)applyV1Migration(parsed);else if(parsed?.v===2)applyV2(parsed);
+      const raw=read(KEY),current=parseStored(raw);
+      if(raw&&current?.v!==3)VILLAGE_JOBS.disable();
+      if(current?.v===3)VILLAGE_JOBS.restore(current.jobs);
+      const parsed=current?.v===3?current:parseStored(read(PREV))||parseStored(read(LEGACY));
+      if(parsed?.v===1)applyV1Migration(parsed);else if(parsed?.v===2||parsed?.v===3)applyV2(parsed);
     }catch(_){}
   }
   function touchKey(key,rec){records.delete(key);records.set(key,rec);}
@@ -507,8 +696,9 @@ const NPC_LIFE = (() => {
       }
       // Keep all fixed and active records first, then as many recent remote records as fit.
       const a=fixed.concat(near,ordinary.reverse());
-      let text=JSON.stringify({v:2,places:1,a});
-      while(text.length>MAX_SAVE&&a.length>fixed.length+near.length){a.pop();text=JSON.stringify({v:2,places:1,a});}
+      const dto={v:3,places:1,a,jobs:VILLAGE_JOBS.snapshot()};
+      let text=JSON.stringify(dto);
+      while(text.length>MAX_SAVE&&a.length>fixed.length+near.length){a.pop();text=JSON.stringify(dto);}
       if(text.length>MAX_SAVE)return;
       if(lifeStorage)lifeStorage.write(text);else localStorage.setItem(KEY,text);
       dirty=false;
@@ -592,7 +782,7 @@ const NPC_LIFE = (() => {
     const [hunger, thirst, energy, health, safety, social] = n;
     let best = null;
     const add = (kind, xy, close, score, target, known) => {
-      if(slot.life.blockKind===kind&&now<slot.life.blockUntil&&!['food','water'].includes(kind))score-=.75;
+      if(slot.life.blockKind===kind&&now<slot.life.blockUntil&&!['food','water','work'].includes(kind))score-=.75;
       if (!best || score > best.score) best = { kind, x: xy[0], y: xy[1], close, score, target, known };
     };
 
@@ -617,7 +807,18 @@ const NPC_LIFE = (() => {
       : profile.role.includes('تاجر') || profile.role.includes('أمين') ? 'trade'
       : profile.role.includes('كشّاف') || profile.role.includes('صياد') ? 'hunting'
       : 'building';
-    add(profile.kind==='wanderer'?'patrol':'work',work,profile.kind==='rescuer'?1:0, .40 + .20 * t.greed - .14 * t.laziness + .14 * (profile.skills[skillKey] || 0) - (justWorked ? .22 : 0), -1, false);
+    const workScore=.54+.20*t.greed-.14*t.laziness+.14*(profile.skills[skillKey]||0);
+    if(profile.kind==='villager'){
+      if(!justWorked&&thirst<.78&&hunger<.81&&energy>.28){
+        const options=VILLAGE_JOBS.options(slot.key);
+        for(let i=0;i<options.length;i++){
+          const id=options[i],at=VILLAGE_FACILITIES.access(id);
+          if(!at||!VILLAGE_JOBS.canStart(slot.key,id,rec.coins)||
+            (slot.life.blockKind==='work'&&slot.life.blockTarget===id&&now<slot.life.blockUntil))continue;
+          add('work',at,0,workScore-i*.09,id,false);break;
+        }
+      }
+    }else add('patrol',work,profile.kind==='rescuer'?1:0,workScore-(justWorked?.29:0),-1,false);
 
     // Explore: for wanderers use their local scout targets; villagers use profile explore set.
     const exploreSet=profile.explore;
@@ -671,13 +872,21 @@ const NPC_LIFE = (() => {
         t = g.kind === 'sleep' ? 4.1 : 2.3;
         break;
       }
-      case 'work': case 'patrol': {
-        // Legacy balances migrate unchanged. Funded wages require the later economy layer.
+      case 'work': {
+        if(VILLAGE_JOBS.begin(slot.key,g.target,slot.tileX,slot.tileY,rec.coins,now)){
+          life.shift=g.target;life.nextTry=now+.25;slot.state='عمل';
+        }else{
+          life.blockKind='work';life.blockTarget=g.target;life.blockUntil=now+RETRY_MAX;
+          life.doing=false;life.goal=null;life.nextTry=now+RETRY_MIN;
+        }
+        return;
+      }
+      case 'patrol': {
         slot.coins=rec.coins;
         n[E] = clamp(n[E] - .08); n[H] = clamp(n[H] + .026);
         life.lastWorked = now;
         t = 3 + 1.4 * profile.personality.laziness;
-        slot.state=g.kind==='patrol'?'راحة':'عمل';
+        slot.state=profile.kind==='rescuer'?'عمل':'راحة';
         break;
       }
       case 'visit': case 'help': {
@@ -749,7 +958,7 @@ const NPC_LIFE = (() => {
       goal: null, until: 0, doing: false,
       blockKind: '', blockTarget: -1, blockUntil: 0,
       exIndex: (rec.cycles || 0) & 3,
-      lastWorked:rec.lastWorked??-99
+      shift:null,lastWorked:rec.lastWorked??-99
     };
     slot.state='راحة';slot.cycles=rec.cycles;rec.pos=[slot.tileX,slot.tileY];
     slot.coins = rec.coins;
@@ -766,7 +975,8 @@ const NPC_LIFE = (() => {
     if (!slot || !slot.life) return;
     const life = slot.life;
     life.record.pos = [slot.tileX, slot.tileY];
-    life.record.lastWorked = life.lastWorked;
+    VILLAGE_JOBS.cancel(slot.key);
+    life.record.lastWorked=life.lastWorked;
     activeByKey.delete(slot.key || life.profile.stable);
     for (let i = 0; i < slots.length; i++) if (slots[i] === slot) slots[i] = null;
     slot.life = null;trim();dirty = true;
@@ -780,10 +990,12 @@ const NPC_LIFE = (() => {
     const home=profile.home;
     const sheltered = dist(slot.tileX, slot.tileY, home[0], home[1]) <= 1;
     const terrain = getTileTypeAt(slot.tileX, slot.tileY);
-    n[H] = clamp(n[H] + .014 + (slot.moving ? .009 : 0));
-    n[T] = clamp(n[T] + .022 + (slot.moving ? .010 : 0));
-    n[E] = clamp(n[E] - (slot.moving ? .037 : .015));
-    n[C] = clamp(n[C] - .015);
+    // Village needs still matter on a shift, with enough time to cross the village first.
+    const resident=profile.kind==='villager';
+    n[H]=clamp(n[H]+(resident?.008:.014)+(slot.moving?(resident?.004:.009):0));
+    n[T]=clamp(n[T]+(resident?.012:.022)+(slot.moving?(resident?.004:.010):0));
+    n[E]=clamp(n[E]-(slot.moving?(resident?.021:.037):(resident?.008:.015)));
+    n[C]=clamp(n[C]-(resident?.008:.015));
     n[S] = clamp(n[S] + (sheltered ? .08 : terrain === 2 ? .018 : -.03));
     n[V] = clamp(n[V] + (n[H] > .9 || n[T] > .9 ? -.045 : (sheltered && n[E] > .38 ? .025 : 0)));
     slot.energy = n[E];
@@ -805,7 +1017,26 @@ const NPC_LIFE = (() => {
     if (now < (life.nextTry || 0)) return true;
     const rec = life.record, profile = life.profile;
     const urgent=(rec.needs[T]>.87&&(profile.stations||rec.rations[0]>0))||(rec.needs[H]>.90&&(profile.stations||rec.rations[1]>0));
-    const seek = life.goal && (life.goal.kind === 'water' || life.goal.kind === 'food');
+    if(life.shift){
+      if(urgent||rec.needs[E]<.16)VILLAGE_JOBS.cancel(slot.key);
+      const result=VILLAGE_JOBS.settle(slot.key,slot.tileX,slot.tileY,rec,now);
+      if(result==='running'){life.nextTry=now+.25;return true;}
+      if(result==='done'){
+        slot.coins=rec.coins;
+        rec.needs[E]=clamp(rec.needs[E]-.09);rec.needs[H]=clamp(rec.needs[H]+.025);
+        log(rec,7,VILLAGE_JOBS.indexOf(life.shift));
+        life.lastWorked=rec.lastWorked=now;
+        slot.cycles=rec.cycles=(rec.cycles+1)%10001;dirty=true;
+      }else{
+        life.blockKind='work';life.blockTarget=life.shift;life.blockUntil=now+RETRY_MAX;
+      }
+      life.shift=null;life.goal=null;life.doing=false;life.until=0;slot.state='راحة';
+    }
+    if(life.goal?.kind==='work'&&!VILLAGE_JOBS.canStart(slot.key,life.goal.target,rec.coins)){
+      life.blockKind='work';life.blockTarget=life.goal.target;life.blockUntil=now+RETRY_MAX;
+      life.goal=null;life.doing=false;
+    }
+    const seek=life.goal&&(life.goal.kind==='water'||life.goal.kind==='food');
     if (now < life.until && (!urgent || seek)) return true;
     if(life.doing||(urgent&&!seek)){life.doing=false;life.goal=null;}
     if (!life.goal || (urgent && !seek)) life.goal = pickGoal(slot, rec, profile, now);
@@ -1671,6 +1902,7 @@ function drawArtPlayer(px, py) {
         if (player.health <= 0) {
           player.health = 0;
           player.alive = false;
+          VILLAGE_JOBS.cancelAll();
           gameOver = true;
           document.getElementById('game-over').style.display = 'flex';
         }
