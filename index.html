@@ -78,610 +78,788 @@
       const RESCUE_POST = { x: 12, y: -18 };
       const MARGIN = 1;
 
-// Four named villagers use this autonomy layer. All other actors retain the original scheduler.
+// Stage 1: one shared autonomy engine for all roles (villagers, rescuer, generated travelers).
 const NPC_LIFE = (() => {
-  const NAMES = ['سالم', 'ليلى', 'رنا', 'عادل'];
-  const PROFILES = [
-    [58,'جامع مؤن', 2,-1, 3,-2, .48,.48,.78,.25,.36,.69, .70,.75,.36,.42],
-    [31,'مزارعة', -2,1, -3,2, .50,.26,.62,.30,.45,.82, .92,.29,.55,.47],
-    [24,'أمينة المؤن', -1,-2, -2,-1, .66,.22,.49,.71,.59,.60, .48,.41,.88,.69],
-    [41,'كشّاف', 1,2, 3,0, .89,.32,.43,.33,.91,.37, .38,.90,.38,.68]
-  ].map(([age,role,hx,hy,wx,wy,courage,laziness,generosity,greed,curiosity,sociability,farming,hunting,trade,building]) => ({
-    age,role,home:[hx,hy],work:[wx,wy],personality:{courage,laziness,generosity,greed,curiosity,sociability},skills:{farming,hunting,trade,building}
-  }));
-  // These are village pantry/well access points, not consumable player pickups.
-  const STATIONS = [[[3,1],[-1,2]], [[-2,3],[0,-3]]]; // water then food, two options each
-  const EXPLORE = [[0,-4],[4,0],[0,4],[-4,0],[2,1],[-1,-3]];
-  const DISPLAY = { water:'يبحث عن الماء', food:'يبحث عن الطعام', sleep:'يعود للنوم', rest:'يستريح في المنزل', work:'يذهب للعمل', visit:'يزور أحد معارفه', help:'يساعد جاره', explore:'يستكشف القرية', shelter:'يعود لمكان آمن', idle:'يرتاح' };
-  const ACTION = { water:'يشرب', food:'يأكل', sleep:'ينام', rest:'يستريح', work:'يعمل', visit:'يتحدث', help:'يشارك المؤن', explore:'يتفقد المكان', shelter:'يستعيد الأمان', idle:'يرتاح' };
-  const KEY='sahra_npc_life_v1', MAX_SAVE=4096, MAX_EVENTS=8, STEP=1, R=6, W=R*2+1, P=W*W;
-  const H=0,T=1,E=2,V=3,S=4,C=5; // hunger, thirst, energy, health, safety, social contact
-  const DX=[1,0,-1,0], DY=[0,1,0,-1], DIR=[3,0,1,2];
-  const queue=new Int16Array(P), first=new Int16Array(P), visited=new Uint8Array(P);
-  const state=new Array(NAMES.length), actors=new Array(NAMES.length).fill(null);
-  let ready=false, dirty=false, realLastFlush=-Infinity;
-  const clamp = n => Math.min(1,Math.max(0,n));
-  const int=(v,lo,hi)=>Number.isInteger(v)&&v>=lo&&v<=hi;
-  const index=slot=>NAMES.indexOf(slot.name);
-  const dist=(x,y,tx,ty)=>Math.abs(tx-x)+Math.abs(ty-y);
-  const cellOk=(x,y)=>int(x,-R,R)&&int(y,-R,R)&&npcTileWalkable(x,y);
-  let places;
-  function resolve(pos) {
-    if (cellOk(...pos)) return pos;
-    const p=nearestWalkable(...pos);
-    return cellOk(p.x,p.y) ? [p.x,p.y] : [0,0];
+  const KEY='sahra_npc_life_v2', LEGACY='sahra_npc_life_v1';
+  const ACTIVE_CAP=12, FAR_CAP=48;
+  const MAX_SAVE=12000, MAX_ROWS=5+FAR_CAP+ACTIVE_CAP;
+  const RETRY_MAX=2.4;
+  const ICON=Object.freeze({water:"water",food:"food",sleep:"sleep",help:"help"});
+  const NEED_STEP = 1;
+  const RETRY_MIN = 0.25;
+  const H = 0, T = 1, E = 2, V = 3, S = 4, C = 5;
+
+  // Fixed named residents. Routes are local to each profile center (home tile).
+  // Coordinates are anchored to the existing village and rescue stations.
+  const NAMED = [
+    { stable: 'a:salem', name: 'سالم', role: 'جامع مؤن', age: 58,
+      home: [2, -1], work: [3, -2], center: [0, 0], radius: 6,
+      personality: { courage: .48, laziness: .48, generosity: .78, greed: .25, curiosity: .36, sociability: .69 },
+      skills: { farming: .70, hunting: .75, trade: .36, building: .42 },
+      needs: [.48, .24, .74, .98, .86, .25], kind: 'villager' },
+    { stable: 'a:layla', name: 'ليلى', role: 'مزارعة', age: 31,
+      home: [-2, 1], work: [-3, 2], center: [0, 0], radius: 6,
+      personality: { courage: .50, laziness: .26, generosity: .62, greed: .30, curiosity: .45, sociability: .82 },
+      skills: { farming: .92, hunting: .29, trade: .55, building: .47 },
+      needs: [.24, .34, .66, .99, .90, .47], kind: 'villager' },
+    { stable: 'a:rana', name: 'رنا', role: 'أمينة المؤن', age: 24,
+      home: [-1, -2], work: [-2, -1], center: [0, 0], radius: 6,
+      personality: { courage: .66, laziness: .22, generosity: .49, greed: .71, curiosity: .59, sociability: .60 },
+      skills: { farming: .48, hunting: .41, trade: .88, building: .69 },
+      needs: [.27, .62, .77, .99, .88, .51], kind: 'villager' },
+    { stable: 'a:adel', name: 'عادل', role: 'كشّاف', age: 41,
+      home: [1, 2], work: [3, 0], center: [0, 0], radius: 6,
+      personality: { courage: .89, laziness: .32, generosity: .43, greed: .33, curiosity: .91, sociability: .37 },
+      skills: { farming: .38, hunting: .90, trade: .38, building: .68 },
+      needs: [.28, .28, .34, .95, .84, .62], kind: 'villager' },
+    { stable: 'a:musa', name: 'موسى', role: 'منقذ', age: 34,
+      home: [12, -17], work: [12, -18], center: [12, -18], radius: 6,
+      personality: { courage: .85, laziness: .30, generosity: .70, greed: .20, curiosity: .40, sociability: .55 },
+      skills: { farming: .25, hunting: .55, trade: .40, building: .75 },
+      needs: [.30, .30, .75, 1.00, .90, .45], kind: 'rescuer',
+      rescueLine: 'أهلاً بك، نقطة الإنقاذ مؤمّنة. يمكنك التجول بحرية.' }
+  ];
+
+  const STATIONS = [
+    { kind: 'water', options: [[3, 1], [-1, 2]], icon: 'water' },
+    { kind: 'food', options: [[-2, 3], [0, -3]], icon: 'food' }
+  ];
+
+
+
+  const DX = [1, 0, -1, 0], DY = [0, 1, 0, -1], DIR = [3, 0, 1, 2];
+
+  // BFS scratch: 13x13 region (169 cells).
+  const BR = 6, BW = BR * 2 + 1, BP = BW * BW;
+  const queue = new Int16Array(BP), first = new Int16Array(BP), visited = new Uint8Array(BP);
+
+  const records = new Map();       // stable key -> persisted record
+  const slots = new Array(ACTIVE_CAP).fill(null); // active slot refs only
+  const activeByKey = new Map();
+  let ready = false, dirty = false, lastFlush = -Infinity;
+  let lastTalk=-Infinity;
+
+  const clamp = n => Math.min(1, Math.max(0, n));
+  const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+  const dist = (x, y, tx, ty) => Math.abs(tx - x) + Math.abs(ty - y);
+
+  function defaultRecord(profile) {
+    const n = profile.needs || [.45, .45, .7, 1, .9, .5];
+    return {
+      v: 2,
+      name: profile.name, stable: profile.stable, kind: profile.kind,
+      needs: n.slice(),
+      coins: 0,
+      pos: null,               // last known world tile [x,y]
+      resources: [0, 0],
+      explored: 0,
+      met: [0, 0, 0, 0, 0],
+      helped: [0, 0, 0, 0],
+      events: [],
+      contacts: [], rations: profile.kind==='villager'?[0,0]:[2,2], cycles: 0
+    };
   }
-  function setup() {
-    if (ready) return;
-    ready=true;
-    places={ profiles:PROFILES.map(p=>({...p,home:resolve(p.home),work:resolve(p.work)})), stations:STATIONS.map(row=>row.map(resolve)), explores:EXPLORE.map(resolve) };
-    let rows;
-    try {
-      const raw=lifeStorage ? lifeStorage.read() : localStorage.getItem(KEY);
-      if(typeof raw==='string'&&raw.length<=MAX_SAVE){ const p=JSON.parse(raw); if(p?.v===1&&Array.isArray(p.a)&&p.a.length===4) rows=p.a; }
-    } catch (_) { /* memory-only if local storage is blocked */ }
-    for(let i=0;i<4;i++){
-      const defaults=[[.48,.24,.74,.98,.86,.25],[.24,.34,.66,.99,.90,.47],[.27,.62,.77,.99,.88,.51],[.28,.28,.34,.95,.84,.62]][i];
-      const d=Array.isArray(rows?.[i])?rows[i]:[], pos=d[2];
-      const need=defaults.map((n,j)=>int(d[0]?.[j],0,100)?d[0][j]/100:n);
-      const validPos=Array.isArray(pos)&&pos.length===2&&cellOk(pos[0],pos[1])?pos:null;
-      const met=Array.from({length:5},(_,j)=>int(d[5]?.[j],0,15)?d[5][j]:0);
-      const helped=Array.from({length:4},(_,j)=>int(d[6]?.[j],0,15)?d[6][j]:0);
-      state[i]={need,coins:int(d[1],0,999)?d[1]:0,pos:validPos,resources:[0,1].map(j=>int(d[3]?.[j],0,3)?d[3][j]:0),explored:int(d[4],0,63)?d[4]:0,met,helped,events:Array.isArray(d[7])?d[7].slice(-MAX_EVENTS).filter(e=>Array.isArray(e)&&e.length===2&&int(e[0],0,12)&&int(e[1],0,6)):[]};
+
+  function stableForNamed(profile) { return profile.stable; }
+
+  function cellOk(center, radius, x, y) {
+    if (!int(x, center[0] - radius, center[0] + radius)) return false;
+    if (!int(y, center[1] - radius, center[1] + radius)) return false;
+    return npcTileWalkable(x, y);
+  }
+
+  function resolveIn(center,radius,pos){
+    if(cellOk(center,radius,...pos))return pos;
+    for(let r=1;r<=radius;r++)for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
+      if(Math.max(Math.abs(dx),Math.abs(dy))!==r)continue;
+      const x=pos[0]+dx,y=pos[1]+dy;if(cellOk(center,radius,x,y))return [x,y];
+    }
+    return center;
+  }
+  function profileForSlot(slot){
+    const key=slot.key, named=NAMED.find(p=>p.stable===key);
+    const x=slot.tileX,y=slot.tileY;
+    const pick=salt=>npcSeed01(slot.id,salt);
+    const first=['نادر','خالد','ياسر','حازم','سمير','باسم','مازن','راشد'];
+    const second=['الرحّال','السائر','الدليل','الرفيق','الخبير','المرشد','الجوال','المتجوّل'];
+    const generated={stable:key,name:first[Math.floor(pick(1)*8)]+' '+second[Math.floor(pick(21)*8)],role:'دليل طريق',age:23+Math.floor(pick(11)*46),
+      center:[x,y],radius:4,home:[x,y],work:[x+(pick(17)>.5?2:-2),y],kind:'wanderer',
+      personality:{courage:.3+.6*pick(2),laziness:.2+.5*pick(3),generosity:.3+.6*pick(4),greed:.2+.6*pick(5),curiosity:.5+.5*pick(6),sociability:.3+.5*pick(7)},
+      skills:{farming:pick(8),hunting:pick(9),trade:pick(10),building:pick(12)},needs:[.3,.3,.7,.95,.85,.45]};
+    const p={...(named||generated)};
+    if(p.kind==='rescuer'){p.center=[x,y];p.radius=2;p.home=[x,y];p.work=[RESCUE_POST.x,RESCUE_POST.y+1];}
+    const loc=pt=>resolveIn(p.center,p.radius,pt);
+    p.home=loc(p.home);p.work=loc(p.work);
+    p.explore=(p.kind==='villager'?[[0,-4],[4,0],[0,4],[-4,0],[2,1],[-1,-3]]:[[x+2,y],[x-2,y],[x,y+2],[x,y-2]]).map(loc);
+    p.stations=p.kind==='villager'?STATIONS.map(row=>row.options.map(loc)):null;
+    return p;
+  }
+  function isKey(x){return typeof x==='string'&&(NAMED.some(z=>z.stable===x)||/^p:-?\d{1,8},-?\d{1,8}$/.test(x));}
+
+  function validateV1Row(row) {
+    // v1 stored rows: [needs(6), coins, pos, resources(2), explored, met(5), helped(4), events(<=8)]
+    if (!Array.isArray(row)) return null;
+    const need = Array.isArray(row[0]) && row[0].length === 6 && row[0].every(v => int(v, 0, 100))
+      ? row[0].map(v => v / 100) : null;
+    if (!need) return null;
+    const coins = int(row[1], 0, 999) ? row[1] : 0;
+    const pos = Array.isArray(row[2]) && row[2].length === 2 && Number.isInteger(row[2][0]) && Number.isInteger(row[2][1]) ? row[2] : null;
+    const resources = Array.isArray(row[3]) && row[3].length === 2 && row[3].every(v => int(v, 0, 3)) ? row[3] : [0, 0];
+    const explored = int(row[4], 0, 63) ? row[4] : 0;
+    const met = Array.isArray(row[5]) && row[5].length === 5 && row[5].every(v => int(v, 0, 15)) ? row[5] : [0, 0, 0, 0, 0];
+    const helped = Array.isArray(row[6]) && row[6].length === 4 && row[6].every(v => int(v, 0, 15)) ? row[6] : [0, 0, 0, 0];
+    const events = Array.isArray(row[7]) ? row[7].slice(-8).filter(e => Array.isArray(e) && e.length === 2 && int(e[0], 0, 12) && int(e[1], 0, 6)) : [];
+    return { need, coins, pos, resources, explored, met, helped, events };
+  }
+
+  function parseStored(raw) {
+    if (typeof raw !== 'string' || raw.length > MAX_SAVE) return null;
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch (_) { return null; }
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.v === 1 && Array.isArray(parsed.a) && parsed.a.length === 4) {
+      const out = [];
+      for (let i = 0; i < 4; i++) {
+        const row = validateV1Row(parsed.a[i]);
+        if (!row) return null;
+        out.push(row);
+      }
+      return { v: 1, rows: out };
+    }
+    if(parsed.v===2&&Array.isArray(parsed.a)&&parsed.a.length<=MAX_ROWS){
+      const rows=[];
+      for(const item of parsed.a){
+        if(!Array.isArray(item)||!isKey(item[0]))continue;
+        const [stable,d]=item;
+        const row=validateV1Row(d);if(!row)continue;
+        if(stable==='a:musa'||stable.startsWith('p:'))row.coins=0;
+        const rations=Array.isArray(d[8])&&d[8].length===2?d[8].slice(0,2).map(v=>int(v,0,2)?v:0):[0,0];
+        const contacts=Array.isArray(d[9])?d[9].slice(-6).filter(isKey):[];
+        const cycles=int(d[10],0,10000)?d[10]:0;
+        rows.push({stable,row,rations,contacts,cycles});
+      }
+      return rows.length||parsed.a.length===0?{v:2,rows}:null;
+    }
+
+    return null;
+  }
+
+  function applyV1Migration(parsed) {
+    for (let i = 0; i < NAMED.length - 1; i++) {
+      const profile = NAMED[i];
+      const row = parsed.rows[i];
+      const key = stableForNamed(profile);
+      if (records.has(key)) continue;
+      const rec = defaultRecord(profile);
+      rec.needs = row.need.slice();
+      rec.coins = row.coins;
+      rec.pos = row.pos;
+      rec.resources = row.resources.slice();
+      rec.explored = row.explored;
+      rec.met = row.met.slice();
+      rec.helped = row.helped.slice();
+      rec.events = row.events.slice();
+      records.set(key, rec);
+      dirty=true;
     }
   }
-  function mark(m,kind,target=0){if(m.events.length===MAX_EVENTS)m.events.shift();m.events.push([kind,target]);dirty=true;}
-  function flush(){
-    if(!ready||!dirty)return;
-    realLastFlush=performance.now();
-    try{
-      const a=state.map(m=>[m.need.map(x=>Math.round(x*100)),m.coins,m.pos,m.resources,m.explored,m.met,m.helped,m.events]);
-      const text=JSON.stringify({v:1,a});
-      if(text.length<=MAX_SAVE){ if(lifeStorage) lifeStorage.write(text); else localStorage.setItem(KEY,text);dirty=false; }
-    }catch(_){ /* throttle failed writes as well */ }
+
+  function applyV2(parsed){
+    for(const {stable,row,rations,contacts,cycles} of parsed.rows){
+      if(records.has(stable))continue;
+      const profile=NAMED.find(p=>p.stable===stable)||{stable,name:'',kind:'wanderer'};
+      const rec=defaultRecord(profile);
+      Object.assign(rec,{needs:row.need,coins:row.coins,pos:row.pos,resources:row.resources,explored:row.explored,met:row.met,helped:row.helped,events:row.events,rations,contacts,cycles});
+      records.set(stable,rec);
+    }
   }
-  function occupied(slot,x,y){
-    if(Math.floor(player.x/TILE_SIZE)===x&&Math.floor(player.y/TILE_SIZE)===y)return true;
-    for(const other of npcSlots) if(other!==slot&&other.active&&((other.tileX===x&&other.tileY===y)||(other.moving&&other.toX===x&&other.toY===y)))return true;
+  function setup(){
+    if(ready)return;ready=true;
+    try{
+      const read=(key)=>lifeStorage?lifeStorage.read(key):localStorage.getItem(key);
+      const parsed=parseStored(read(KEY))||parseStored(read(LEGACY));
+      if(parsed?.v===1)applyV1Migration(parsed);else if(parsed?.v===2)applyV2(parsed);
+    }catch(_){}
+  }
+  function touchKey(key,rec){records.delete(key);records.set(key,rec);}
+  function trim(){
+    let ordinary=0;
+    for(const k of records.keys())if(k.startsWith('p:')&&!activeByKey.has(k))ordinary++;
+    if(ordinary<=FAR_CAP)return;
+    for(const k of records.keys())if(k.startsWith('p:')&&!activeByKey.has(k)){records.delete(k);if(--ordinary<=FAR_CAP)break;}
+  }
+  function flush(force=false){
+    if(!ready||!dirty)return;
+    const t=performance.now();if(!force&&t-lastFlush<8000)return;lastFlush=t;
+    try{
+      const fixed=[],near=[],ordinary=[];
+      for(const [key,rec] of records){
+        const row=[key,[rec.needs.map(n=>Math.round(n*100)),rec.coins,rec.pos,rec.resources,rec.explored,rec.met,rec.helped,rec.events,rec.rations,rec.contacts,rec.cycles]];
+        (key.startsWith('a:')?fixed:activeByKey.has(key)?near:ordinary).push(row);
+      }
+      // Keep all fixed and active records first, then as many recent remote records as fit.
+      const a=fixed.concat(near,ordinary.reverse());
+      let text=JSON.stringify({v:2,a});
+      while(text.length>MAX_SAVE&&a.length>fixed.length+near.length){a.pop();text=JSON.stringify({v:2,a});}
+      if(text.length>MAX_SAVE)return;
+      if(lifeStorage)lifeStorage.write(text);else localStorage.setItem(KEY,text);
+      dirty=false;
+    }catch(_){}
+  }
+  function getRecord(profile){
+    const rec=records.get(profile.stable)||defaultRecord(profile);touchKey(profile.stable,rec);return rec;
+  }
+  function remember(rec,life){
+    const key=life.profile.stable, j=NAMED.findIndex(p=>p.stable===key);
+    if(j>=0&&j<4)rec.met[j]=Math.min(15,rec.met[j]+1);
+    if(!rec.contacts.includes(key)){if(rec.contacts.length===6)rec.contacts.shift();rec.contacts.push(key);}
+  }
+  function log(rec,k,v=0){if(rec.events.length===8)rec.events.shift();rec.events.push([k,v]);}
+
+  function occupied(slot, x, y) {
+    if (Math.floor(player.x / TILE_SIZE) === x && Math.floor(player.y / TILE_SIZE) === y) return true;
+    for (let i = 0; i < slots.length; i++) {
+      const other = slots[i];
+      if (!other || other === slot || !other.active) continue;
+      if ((other.tileX === x && other.tileY === y) || (other.moving && other.toX === x && other.toY === y)) return true;
+    }
     return false;
   }
-  function route(slot,g){
-    const x=slot.tileX,y=slot.tileY;
-    if(!cellOk(x,y))return -1;
-    visited.fill(0);let head=0,tail=1;
-    const start=(y+R)*W+x+R;
-    queue[0]=start; first[start]=-1;visited[start]=1;
-    const startDirection=slot.id&3;
-    while(head<tail){
-      const k=queue[head++],a=k%W-R,b=(k/W|0)-R;
-      if(dist(a,b,g.x,g.y)<=g.close)return first[k];
-      for(let j=0;j<4;j++){
-        const d=(j+startDirection)&3, nx=a+DX[d],ny=b+DY[d];
-        if(!int(nx,-R,R)||!int(ny,-R,R))continue;
-        const next=(ny+R)*W+nx+R;
-        if(visited[next]||!npcTileWalkable(nx,ny)||(k===start&&occupied(slot,nx,ny)))continue;
-        visited[next]=1;first[next]=k===start?d:first[k];queue[tail++]=next;
+
+  function route(slot, center, radius, goal) {
+    const x = slot.tileX, y = slot.tileY;
+    if (!cellOk(center, radius, x, y)) return -1;
+    visited.fill(0);
+    let head = 0, tail = 1;
+    const start = (y - center[1] + BR) * BW + (x - center[0] + BR);
+    queue[0] = start; first[start] = -1; visited[start] = 1;
+    const startDir = (slot.id || 0) & 3;
+    while (head < tail) {
+      const k = queue[head++];
+      const a = (k % BW) - BR + center[0];
+      const b = ((k / BW) | 0) - BR + center[1];
+      if (dist(a, b, goal.x, goal.y) <= goal.close) return first[k];
+      for (let j = 0; j < 4; j++) {
+        const d = (j + startDir) & 3;
+        const nx = a + DX[d], ny = b + DY[d];
+        if (!cellOk(center, radius, nx, ny)) continue;
+        const next = (ny - center[1] + BR) * BW + (nx - center[0] + BR);
+        if (visited[next]) continue;
+        if (k === start && occupied(slot, nx, ny)) continue;
+        visited[next] = 1;
+        first[next] = (k === start) ? d : first[k];
+        queue[tail++] = next;
       }
     }
     return -1;
   }
-  function resource(slot,m,type,now){
-    const known=m.resources[type], row=places.stations[type], a=slot.life;
-    let chosen=0,best=Infinity;
-    for(let j=0;j<row.length;j++){
-      const p=row[j], key=type===0?'water':'food';
-      const avoid=now<a.blockUntil&&a.blockKind===key&&a.blockTarget===j;
-      const score=dist(slot.tileX,slot.tileY,...p)-((known>>j&1)?2.6:0)+(avoid?18:0);
-      if(score<best){best=score;chosen=j;}
+
+  function stationFor(rec, profile, type, now, slot) {
+    const row=profile.stations[type];
+    const known = rec.resources[type];
+    const block = slot && slot.life && slot.life.blockKind === STATIONS[type].kind && now < slot.life.blockUntil;
+    let best = 0, bestScore = Infinity;
+    for (let j = 0; j < row.length; j++) {
+      const p = row[j];
+      const avoid = block && slot.life.blockTarget === j;
+      const score = dist(slot.tileX, slot.tileY, p[0], p[1]) - ((known >> j & 1) ? 2.6 : 0) + (avoid ? 18 : 0);
+      if (score < bestScore) { bestScore = score; best = j; }
     }
-    return {xy:row[chosen],target:chosen,known:!!(known>>chosen&1)};
+    return { xy: row[best], target: best, known: !!(known >> best & 1) };
   }
-  function pick(slot,m,now){
-    const a=slot.life, i=a.i, p=places.profiles[i], n=m.need, t=p.personality;
-    const [hunger,thirst,energy,health,safety,social]=n;
-    let best=null;
-    const add=(kind,xy,close,score,target=-1,known=false)=>{
-      if(a.blockKind===kind&&now<a.blockUntil&&kind!=='water'&&kind!=='food')score-=0.8;
-      if(!best||score>best.score)best={kind,x:xy[0],y:xy[1],close,score,target,known};
+
+  function pickGoal(slot, rec, profile, now) {
+    const n = rec.needs, t = profile.personality;
+    const [hunger, thirst, energy, health, safety, social] = n;
+    let best = null;
+    const add = (kind, xy, close, score, target, known) => {
+      if(slot.life.blockKind===kind&&now<slot.life.blockUntil&&!['food','water'].includes(kind))score-=.75;
+      if (!best || score > best.score) best = { kind, x: xy[0], y: xy[1], close, score, target, known };
     };
-    const water=resource(slot,m,0,now),food=resource(slot,m,1,now);
-    add('water',water.xy,1, Math.max(0,thirst-.34)*2.9 + (thirst>.82?.65:0),water.target,water.known);
-    add('food',food.xy,1, Math.max(0,hunger-.36)*2.65 + (hunger>.84?.55:0),food.target,food.known);
-    add('sleep',p.home,0,Math.max(0,.53-energy)*3+(energy<.21?.45:0)+.13*t.laziness);
-    add('rest',p.home,0,Math.max(0,.69-energy)*1.15+.18*t.laziness);
-    add('shelter',p.home,0,Math.max(0,.60-safety)*(2.6-t.courage)+Math.max(0,.75-health)*1.25);
-    const justWorked=now-(a.lastWorked??-99)<9;
-    add('work',p.work,0,.40+.20*t.greed-.14*t.laziness+.14*(i===1?p.skills.farming:i===2?p.skills.trade:p.skills.hunting)-(justWorked?.22:0));
-    let xy=places.explores[(i*2+slot.cycles)%places.explores.length], ex=(i*2+slot.cycles)%places.explores.length;
-    for(let k=0;k<places.explores.length;k++){const j=(ex+k)%places.explores.length;if(!(m.explored>>j&1)){ex=j;xy=places.explores[j];break;}}
-    add('explore',xy,0,.21+.30*t.curiosity-.17*t.laziness-(m.explored>>ex&1?.10:0),ex);
-    for(let j=0;j<4;j++){
-      const peer=actors[j]; if(j===i||!peer||!peer.active)continue;
-      const pm=state[j], far=dist(slot.tileX,slot.tileY,peer.tileX,peer.tileY);
-      const near=far<=2, known=m.met[j]>0;
-      if(near||known)add('visit',[peer.tileX,peer.tileY],1,(1-social)*(.32+.46*t.sociability)+(known?.15:0)+Math.min(.18,m.helped[j]*.06)-far*.028,j,known);
-      if(near && Math.max(pm.need[H],pm.need[T])>.66 && hunger<.65 && thirst<.65){
-        add('help',[peer.tileX,peer.tileY],1,.28+.46*t.generosity+Math.max(pm.need[H],pm.need[T])*.21-far*.03,j,known);
-      }
+
+    if(profile.stations){
+      const water=stationFor(rec,profile,0,now,slot),food=stationFor(rec,profile,1,now,slot);
+      add('water',water.xy,1,Math.max(0,thirst-.34)*2.9+(thirst>.82?.65:0),water.target,water.known);
+      add('food',food.xy,1,Math.max(0,hunger-.36)*2.65+(hunger>.84?.55:0),food.target,food.known);
+    }else{
+      const at=[slot.tileX,slot.tileY];
+      if(rec.rations[0]>0&&thirst>.38)add('water',at,0,(thirst-.34)*2.9+(thirst>.82?.65:0),-1,false);
+      if(rec.rations[1]>0&&hunger>.4)add('food',at,0,(hunger-.36)*2.65+(hunger>.84?.55:0),-1,false);
+    }
+    const home=profile.home;
+
+    add('sleep',home,profile.kind==='villager'?0:1, Math.max(0, .53 - energy) * 3 + (energy < .21 ? .45 : 0) + .13 * t.laziness, -1, false);
+    add('rest',home,profile.kind==='villager'?0:1, Math.max(0, .69 - energy) * 1.15 + .18 * t.laziness, -1, false);
+    add('shelter',home,profile.kind==='villager'?0:1, Math.max(0, .60 - safety) * (2.6 - t.courage) + Math.max(0, .75 - health) * 1.25, -1, false);
+
+    const work=profile.work;
+    const justWorked = now - (slot.life.lastWorked ?? -99) < 9;
+    const skillKey = profile.role.includes('مزارع') || profile.role.includes('مزارعة') ? 'farming'
+      : profile.role.includes('تاجر') || profile.role.includes('أمين') ? 'trade'
+      : profile.role.includes('كشّاف') || profile.role.includes('صياد') ? 'hunting'
+      : 'building';
+    add(profile.kind==='wanderer'?'patrol':'work',work,profile.kind==='rescuer'?1:0, .40 + .20 * t.greed - .14 * t.laziness + .14 * (profile.skills[skillKey] || 0) - (justWorked ? .22 : 0), -1, false);
+
+    // Explore: for wanderers use their local scout targets; villagers use profile explore set.
+    const exploreSet=profile.explore;
+
+    let ex = (slot.life.exIndex + slot.cycles) % exploreSet.length;
+    for (let k = 0; k < exploreSet.length; k++) {
+      const j = (ex + k) % exploreSet.length;
+      if (!(rec.explored >> j & 1)) { ex = j; break; }
+    }
+    add('explore', exploreSet[ex], 0, .21 + .30 * t.curiosity - .17 * t.laziness - ((rec.explored >> ex & 1) ? .10 : 0), ex, false);
+
+    // Visit / help nearby active peers.
+    for (let i = 0; i < slots.length; i++) {
+      const peer = slots[i];
+      if (!peer || peer === slot || !peer.active) continue;
+      const peerProfile = peer.life && peer.life.profile;
+      if (!peerProfile) continue;
+      const peerRec = peer.life.record;
+      if (!peerRec) continue;
+      const far = dist(slot.tileX, slot.tileY, peer.tileX, peer.tileY);
+      const near = far <= 2;
+      const pkey=peer.life.profile.stable,j=NAMED.findIndex(p=>p.stable===pkey);
+      const known=rec.contacts.includes(pkey)||(j>=0&&j<4&&rec.met[j]>0);
+      const helped=j>=0&&j<4?rec.helped[j]:0;
+      if((near||known)&&far<=7)add('visit',[peer.tileX,peer.tileY],1,(1-social)*(.32+.46*t.sociability)+(known?.15:0)+Math.min(.18,helped*.06)-far*.028,pkey,known);
+      if(profile.kind==='villager'&&peerProfile.kind==='villager'&&near&&Math.max(peerRec.needs[H],peerRec.needs[T])>.66&&hunger<.65&&thirst<.65)add('help',[peer.tileX,peer.tileY],1,.28+.46*t.generosity+Math.max(peerRec.needs[H],peerRec.needs[T])*.21-far*.03,pkey,known);
+
     }
     return best;
   }
-  function bind(slot,now){
-    const i=index(slot); slot.life=null;
-    if(i<0)return false;
-    setup();const m=state[i], p=places.profiles[i];
-    actors[i]=slot;slot.life={i,due:now+.2+i*.22,nextTry:now+.2+i*.22,goal:null,until:0,doing:false,blockKind:'',blockUntil:0};
-    slot.state='راحة';slot.coins=m.coins;slot.energy=m.need[E];
-    slot.homeX=p.home[0];slot.homeY=p.home[1];
-    slot.speed=76+13*p.personality.curiosity+10*(1-p.personality.laziness);
-    if(m.pos && cellOk(...m.pos)&&!occupied(slot,...m.pos)){
-      slot.tileX=slot.toX=slot.fromX=slot.lastX=m.pos[0];slot.tileY=slot.toY=slot.fromY=slot.lastY=m.pos[1];
-      slot.px=(slot.tileX+.5)*TILE_SIZE;slot.py=(slot.tileY+.5)*TILE_SIZE;
-    }
-    m.pos=[slot.tileX,slot.tileY];dirty=true;return true;
-  }
-  function detach(slot){
-    const a=slot.life;if(!a)return;
-    state[a.i].pos=[slot.tileX,slot.tileY];actors[a.i]=null;slot.life=null;dirty=true;
-  }
-  function observe(slot,now){
-    const a=slot.life;if(!a||now<a.due)return;
-    a.due=now+STEP;
-    const m=state[a.i],p=places.profiles[a.i],n=m.need;
-    const sheltered=dist(slot.tileX,slot.tileY,...p.home)<=1, terrain=getTileTypeAt(slot.tileX,slot.tileY);
-    n[H]=clamp(n[H]+.014+(slot.moving?.009:0));n[T]=clamp(n[T]+.022+(slot.moving?.010:0));
-    n[E]=clamp(n[E]-(slot.moving?.037:.015));n[C]=clamp(n[C]-.015);
-    n[S]=clamp(n[S]+(sheltered?.08:terrain===2?.018:-.03));
-    n[V]=clamp(n[V]+(n[H]>.9||n[T]>.9?-.045:(sheltered&&n[E]>.38?.025:0)));
-    slot.energy=n[E];dirty=true;
-  }
-  function finish(slot,g,now){
-    const a=slot.life,m=state[a.i],n=m.need,p=places.profiles[a.i];
-    a.doing=true;slot.state='راحة';let t=1.25;
-    switch(g.kind){
-      case 'water':case 'food':{
-        const type=g.kind==='water'?0:1, j=g.target;
-        if(!(m.resources[type]>>j&1))mark(m,type,j);
-        m.resources[type]|=1<<j;
-        const k=type?H:T;n[k]=clamp(n[k]-.68);slot.state='عمل';break;
+
+  function finish(slot, g, now) {
+    const life = slot.life, rec = life.record, profile = life.profile, n = rec.needs;
+    life.doing = true;
+    slot.state = 'راحة';
+    let t = 1.25;
+    switch (g.kind) {
+      case 'water': case 'food': {
+        const type = g.kind === 'water' ? 0 : 1;
+        if(g.target<0){if(!rec.rations[type])break;rec.rations[type]--;}
+        else{if(!(rec.resources[type]>>g.target&1))log(rec,type,g.target);rec.resources[type]|=1<<g.target;}
+        n[type === 0 ? T : H] = clamp(n[type === 0 ? T : H] - .68);
+        slot.state = 'عمل';
+        break;
       }
-      case 'sleep':case 'rest':case 'shelter':{
-        n[E]=clamp(n[E]+(g.kind==='sleep'?.55:.23)); n[V]=clamp(n[V]+.12); n[S]=clamp(n[S]+.47);
-        slot.state=g.kind==='sleep'?'نوم':'راحة';t=g.kind==='sleep'?4.1:2.3;break;
+      case 'sleep': case 'rest': case 'shelter': {
+        n[E] = clamp(n[E] + (g.kind === 'sleep' ? .55 : .23));
+        n[V] = clamp(n[V] + .12);
+        n[S] = clamp(n[S] + .47);
+        slot.state = g.kind === 'sleep' ? 'نوم' : 'راحة';
+        t = g.kind === 'sleep' ? 4.1 : 2.3;
+        break;
       }
-      case 'work':{
-        const skill=a.i===1?p.skills.farming:a.i===2?p.skills.trade:a.i===0?p.skills.hunting:p.skills.building;
-        m.coins=Math.min(999,m.coins+1+(skill>.7?1:0));slot.coins=m.coins;n[E]=clamp(n[E]-.08);n[H]=clamp(n[H]+.026);a.lastWorked=now;t=3+1.4*p.personality.laziness;slot.state='عمل';break;
+      case 'work': case 'patrol': {
+        // Legacy balances migrate unchanged. Funded wages require the later economy layer.
+        slot.coins=rec.coins;
+        n[E] = clamp(n[E] - .08); n[H] = clamp(n[H] + .026);
+        life.lastWorked = now;
+        t = 3 + 1.4 * profile.personality.laziness;
+        slot.state=g.kind==='patrol'?'راحة':'عمل';
+        break;
       }
-      case 'visit':case 'help':{
-        const peer=actors[g.target];if(!peer||!peer.active||dist(slot.tileX,slot.tileY,peer.tileX,peer.tileY)>1){a.goal=null;a.doing=false;return;}
-        const pm=state[g.target];m.met[g.target]=Math.min(15,m.met[g.target]+1);pm.met[a.i]=Math.min(15,pm.met[a.i]+1);
-        n[C]=clamp(n[C]+.45);pm.need[C]=clamp(pm.need[C]+.31);mark(m,3,g.target);
-        if(g.kind==='help'){
-          const k=pm.need[T]>pm.need[H]?T:H;pm.need[k]=clamp(pm.need[k]-.24);n[k]=clamp(n[k]+.15);
-          pm.helped[a.i]=Math.min(15,pm.helped[a.i]+1);mark(pm,4,a.i);
+      case 'visit': case 'help': {
+        const peer=activeByKey.get(g.target);
+        if (!peer || !peer.active || !peer.life || dist(slot.tileX, slot.tileY, peer.tileX, peer.tileY) > 1) {
+          life.goal = null; life.doing = false; return;
         }
-        t=2.8;slot.state='عمل';break;
+        const peerLife = peer.life, peerRec = peerLife.record;
+        remember(rec,peerLife);remember(peerRec,life);log(rec,3);
+        n[C] = clamp(n[C] + .45);
+        peerRec.needs[C] = clamp(peerRec.needs[C] + .31);
+        if (g.kind === 'help') {
+          const k = peerRec.needs[T] > peerRec.needs[H] ? T : H;
+          peerRec.needs[k] = clamp(peerRec.needs[k] - .24);
+          n[k] = clamp(n[k] + .15);
+          const idx=NAMED.findIndex(p=>p.stable===profile.stable);
+          if(idx>=0&&idx<4)peerRec.helped[idx]=Math.min(15,peerRec.helped[idx]+1);log(peerRec,4);
+        }
+        t = 2.8; slot.state = 'عمل';
+        break;
       }
-      case 'explore':m.explored|=1<<g.target;mark(m,5,g.target);t=1.3;break;
+      case 'explore': {
+        rec.explored|=1<<(g.target||0);log(rec,5,g.target||0);
+        t = 1.3;
+        break;
+      }
     }
-    slot.cycles++;a.until=now+t;dirty=true;
+    slot.cycles=rec.cycles=(rec.cycles+1)%10001;
+    life.until = now + t;
+    life.doing = true;
+    dirty = true;
   }
-  function think(slot,now){
-    const a=slot.life;if(!a)return false;
-    if(now<(a.nextTry||0))return true;
-    const m=state[a.i];
-    const urgent=m.need[T]>.87||m.need[H]>.90;
-    const seek=a.goal?.kind==='water'||a.goal?.kind==='food';
-    if(now<a.until&&(!urgent||seek))return true;
-    if(a.doing){a.doing=false;a.goal=null;}
-    if(!a.goal||(urgent&&!seek))a.goal=pick(slot,m,now);
-    const g=a.goal;
-    if(g.kind==='visit'||g.kind==='help'){
-      const peer=actors[g.target];if(!peer||!peer.active){a.goal=null;a.nextTry=now+.8;return true;}g.x=peer.tileX;g.y=peer.tileY;
+
+  function bind(slot, now) {
+    if(!slot||!isKey(slot.key)||activeByKey.has(slot.key)||activeByKey.size>=ACTIVE_CAP)return false;setup();
+    const profile = profileForSlot(slot);
+    if (!profile) return false;
+    const stable = profile.stable;
+    if (activeByKey.has(stable)) {
+      // Already bound to another slot; do not duplicate lifetime state.
+      return false;
     }
-    if(dist(slot.tileX,slot.tileY,g.x,g.y)<=g.close){finish(slot,g,now);return true;}
-    const d=route(slot,g);
-    if(d<0){a.blockKind=g.kind;a.blockTarget=g.target;a.blockUntil=now+2.4;a.goal=null;a.nextTry=now+.8;slot.state='راحة';return true;}
-    slot.fromX=slot.tileX;slot.fromY=slot.tileY;slot.toX=slot.tileX+DX[d];slot.toY=slot.tileY+DY[d];
-    slot.animDir=DIR[d];slot.stepProgress=0;slot.moving=true;slot.state='مشي';a.nextTry=now+.23;
+    const rec=getRecord(profile);rec.name=profile.name;
+    // Freeze identity fields.
+    slot.name = profile.name;
+    slot.type = profile.kind;
+    slot.role=profile.role;slot.trait=profile.personality.curiosity>.66?'فضولي':profile.personality.sociability>.65?'اجتماعي':'هادئ';
+    slot.homeX = profile.home[0]; slot.homeY = profile.home[1];
+    slot.anchorX = profile.center[0]; slot.anchorY = profile.center[1];
+
+    const radius = profile.radius;
+    const center = profile.center;
+    // Restore last position only if still reachable and not occupied.
+    const ok=(x,y)=>cellOk(center,radius,x,y)&&!occupied(slot,x,y);
+    let pos=rec.pos;
+    if(!pos||!ok(...pos)){
+      pos=ok(slot.tileX,slot.tileY)?[slot.tileX,slot.tileY]:null;
+      for(let dy=-1;!pos&&dy<=1;dy++)for(let dx=-1;!pos&&dx<=1;dx++)
+        if(ok(slot.tileX+dx,slot.tileY+dy))pos=[slot.tileX+dx,slot.tileY+dy];
+    }
+    if(!pos){trim();return false;}
+    slot.tileX=slot.toX=slot.fromX=pos[0];slot.tileY=slot.toY=slot.fromY=pos[1];
+    slot.px=(pos[0]+.5)*TILE_SIZE;slot.py=(pos[1]+.5)*TILE_SIZE;
+    const index = NAMED.findIndex(p => p.name === profile.name);
+    slot.life = {
+      index,
+      profile, record: rec,
+      due:now+.18+npcSeed01(slot.id,25)*.8,nextTry:now+.18+npcSeed01(slot.id,25)*.8,
+      goal: null, until: 0, doing: false,
+      blockKind: '', blockTarget: -1, blockUntil: 0,
+      exIndex: (rec.cycles || 0) & 3,
+      lastWorked:rec.lastWorked??-99
+    };
+    slot.state='راحة';slot.cycles=rec.cycles;rec.pos=[slot.tileX,slot.tileY];
+    slot.coins = rec.coins;
+    slot.energy = rec.needs[E];
+    slot.speed = 76 + 13 * profile.personality.curiosity + 10 * (1 - profile.personality.laziness);
+    let placed = false;
+    for (let i = 0; i < slots.length; i++) if (slots[i] === null) { slots[i] = slot; placed = true; break; }
+    if (!placed) return false;
+    activeByKey.set(stable,slot);trim();dirty=true;
     return true;
   }
-  function arrive(slot,now){
-    const a=slot.life;if(!a)return false;
-    state[a.i].pos=[slot.tileX,slot.tileY];dirty=true;slot.state='راحة';
-    if(a.goal && !['visit','help'].includes(a.goal.kind) && dist(slot.tileX,slot.tileY,a.goal.x,a.goal.y)<=a.goal.close)finish(slot,a.goal,now);
+
+  function detach(slot) {
+    if (!slot || !slot.life) return;
+    const life = slot.life;
+    life.record.pos = [slot.tileX, slot.tileY];
+    life.record.lastWorked = life.lastWorked;
+    activeByKey.delete(slot.key || life.profile.stable);
+    for (let i = 0; i < slots.length; i++) if (slots[i] === slot) slots[i] = null;
+    slot.life = null;trim();dirty = true;
+  }
+
+  function observe(slot, now) {
+    const life = slot.life;
+    if (!life || now < life.due) return;
+    life.due = now + NEED_STEP;
+    const rec = life.record, profile = life.profile, n = rec.needs;
+    const home=profile.home;
+    const sheltered = dist(slot.tileX, slot.tileY, home[0], home[1]) <= 1;
+    const terrain = getTileTypeAt(slot.tileX, slot.tileY);
+    n[H] = clamp(n[H] + .014 + (slot.moving ? .009 : 0));
+    n[T] = clamp(n[T] + .022 + (slot.moving ? .010 : 0));
+    n[E] = clamp(n[E] - (slot.moving ? .037 : .015));
+    n[C] = clamp(n[C] - .015);
+    n[S] = clamp(n[S] + (sheltered ? .08 : terrain === 2 ? .018 : -.03));
+    n[V] = clamp(n[V] + (n[H] > .9 || n[T] > .9 ? -.045 : (sheltered && n[E] > .38 ? .025 : 0)));
+    slot.energy = n[E];
+    dirty = true;
+  }
+
+  function tick(now) {
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (s && s.life) observe(s, now);
+    }
+    if (dirty) flush(false);
+  }
+
+  function think(slot, now) {
+    const life = slot.life;
+    if (!life) return false;
+    if(slot.moving)return true;
+    if (now < (life.nextTry || 0)) return true;
+    const rec = life.record, profile = life.profile;
+    const urgent=(rec.needs[T]>.87&&(profile.stations||rec.rations[0]>0))||(rec.needs[H]>.90&&(profile.stations||rec.rations[1]>0));
+    const seek = life.goal && (life.goal.kind === 'water' || life.goal.kind === 'food');
+    if (now < life.until && (!urgent || seek)) return true;
+    if(life.doing||(urgent&&!seek)){life.doing=false;life.goal=null;}
+    if (!life.goal || (urgent && !seek)) life.goal = pickGoal(slot, rec, profile, now);
+    const g = life.goal;
+    if (g.kind === 'visit' || g.kind === 'help') {
+      const peer=activeByKey.get(g.target);
+      if (!peer || !peer.active) { life.goal = null; life.nextTry = now + RETRY_MIN * 2; return true; }
+      g.x = peer.tileX; g.y = peer.tileY;
+    }
+    if (dist(slot.tileX, slot.tileY, g.x, g.y) <= g.close) { finish(slot, g, now); return true; }
+    const d = route(slot, profile.center, profile.radius, g);
+    if (d < 0) {
+      life.blockKind = g.kind;
+      life.blockTarget = g.target;
+      life.blockUntil = now + RETRY_MAX;
+      life.goal = null;
+      life.nextTry = now + RETRY_MIN;
+      slot.state = 'راحة';
+      return true;
+    }
+    slot.fromX = slot.tileX; slot.fromY = slot.tileY;
+    slot.toX = slot.tileX + DX[d]; slot.toY = slot.tileY + DY[d];
+    slot.animDir = DIR[d];
+    slot.stepProgress = 0;
+    slot.moving = true;
+    slot.state = 'مشي';
+    life.nextTry = now + RETRY_MIN;
     return true;
   }
-  function tick(now){
-    for(let i=0;i<actors.length;i++)if(actors[i])observe(actors[i],now);
-    if(dirty&&performance.now()-realLastFlush>=8000)flush();
+
+  function bounce(slot, now) {
+    const life = slot.life;
+    if (!life) return;
+    life.blockKind = life.goal ? life.goal.kind : '';
+    life.blockTarget = life.goal ? life.goal.target : -1;
+    life.blockUntil = now + RETRY_MAX;
+    life.goal = null;
+    life.nextTry = now + RETRY_MIN;
+    slot.moving = false;
+    slot.stepProgress = 0;
+    slot.tileX = slot.fromX; slot.tileY = slot.fromY;
+    slot.px = (slot.tileX + .5) * TILE_SIZE;
+    slot.py = (slot.tileY + .5) * TILE_SIZE;
+    slot.state = 'راحة';
+    dirty = true;
   }
-  function describe(slot,detailed=false){
-    const a=slot.life;if(!a)return '';
-    const m=state[a.i],p=places.profiles[a.i],g=a.goal;
-    const label=(a.doing?ACTION:DISPLAY)[g?.kind||'idle'];
-    if(!detailed)return label;
-    return `${slot.name}، ${p.role}، ${p.age} سنة، ${slot.trait}، ${label}${g?.known&&['food','water'].includes(g.kind)?' في مكان يتذكره':''}`;
+
+  function arrive(slot, now) {
+    const life = slot.life;
+    if (!life) return false;
+    life.record.pos = [slot.tileX, slot.tileY];
+    dirty = true;
+    slot.state = 'راحة';
+    if (life.goal && life.goal.kind !== 'visit' && life.goal.kind !== 'help' &&
+        dist(slot.tileX, slot.tileY, life.goal.x, life.goal.y) <= life.goal.close) {
+      finish(slot, life.goal, now);
+    }
+    return true;
   }
-  function meet(slot){const a=slot.life;if(!a)return;const m=state[a.i];m.met[4]=Math.min(15,m.met[4]+1);m.need[C]=clamp(m.need[C]+.12);mark(m,2);}
-  function reset(){for(const s of actors)if(s)detach(s);flush();}
-  function getState(name){const i=NAMES.indexOf(name);if(!ready||i<0)return null;return { ...state[i], profile:places.profiles[i], goal:actors[i]?.life?.goal||null };}
-  window.addEventListener('pagehide',flush);
-  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flush();});
-  return {bind,think,arrive,tick,detach,reset,describe,meet,flush,getState};
+
+  function farTick(seconds) {
+    if (!ready) return;
+    // Far tick only prepares data. No work, no coins, no attach/draw, no high CPU.
+    // A bounded, cheap needs drift is applied to retained records for continuity.
+    const dt = Math.max(0, Math.min(8, Number(seconds) || 0));
+    if (dt <= 0) return;
+    for (const [key, rec] of records) {
+      if (activeByKey.has(key)) continue;
+      const n = rec.needs;
+      n[H] = clamp(n[H] + .0004 * dt);
+      n[T] = clamp(n[T] + .0006 * dt);
+      n[E] = clamp(n[E] + .0003 * dt);
+      n[C] = clamp(n[C] - .0002 * dt);
+      dirty = true;
+    }
+  }
+
+  function reset() {
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (s) detach(s);
+    }
+    flush(true);
+    // Saved durable village records remain in the records Map; transient life
+    // controls are already cleared by detach. Do not clear records here.
+  }
+
+  const DIALOGUE_COOLDOWN=12,GLOBAL_COOLDOWN=2.5;
+  function dialogue(slot,now){
+    const life=slot?.life;if(!life)return '';
+    const {profile,record}=life;
+    if(now-lastTalk<GLOBAL_COOLDOWN||now-(record.lastLineAt??-Infinity)<DIALOGUE_COOLDOWN)return '';
+    lastTalk=record.lastLineAt=now;
+    if(profile.rescueLine)return profile.name+': '+profile.rescueLine;
+    const t = profile.personality;
+    const lines = [];
+    if (t.generosity > .7) lines.push('إذا احتجت شيئاً، اسأل أهل القرية.');
+    if (t.greed > .6) lines.push('المؤن غالية هذه الأيام.');
+    if (t.curiosity > .7) lines.push('هل رأيت شيئاً جديداً في الصحراء؟');
+    if (t.laziness > .55) lines.push('الجو حار، خذ الأمر بهدوء.');
+    if (t.courage > .75) lines.push('أمشي بمحاذاة الطريق إذا اشتدّ الحرّ.');
+    if (t.sociability > .7) lines.push('سعيد برؤيتك، تفضل بالجلوس.');
+    if (profile.skills.hunting > .75) lines.push('آثار الحيوانات تدل على الماء.');
+    if (profile.skills.farming > .75) lines.push('الماء أهم من الطعام في الصحراء.');
+    if (profile.skills.trade > .75) lines.push('تبادل المؤن أفضل من تخزينها.');
+    if (profile.skills.building > .75) lines.push('البناء القوي يحمي من الرياح.');
+    if (lines.length === 0) lines.push('يوم هادئ في الصحراء.');
+    const index=record.speechIndex??slot.id%lines.length;
+    record.speechIndex=(index+1)%lines.length;
+    return profile.name+': '+lines[index];
+  }
+
+  function icon(slot) {
+    const life = slot && slot.life;
+    if (!life || !life.goal) return null;
+    return ICON[life.goal.kind] || null;
+  }
+
+  function getState(name) {
+    if (!ready) return null;
+    for (const [key, rec] of records) {
+      if(rec.name===name||key===name||key==='a:'+name) {
+        return { ...rec, goal: activeByKey.get(key)?.life?.goal || null };
+      }
+    }
+    return null;
+  }
+
+  function stats() {
+    return {
+      records: records.size,
+      active: slots.filter(Boolean).length,
+      activeByKey: activeByKey.size
+    };
+  }
+
+  try {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', () => flush(true));
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flush(true);
+      });
+    }
+  } catch (_) {}
+
+  return { bind, detach, think, arrive, bounce, tick, flush, reset, farTick, dialogue, icon, getState, stats };
 })();
 
-const NPC_POOL_CAP = 12;
-const NPC_FAR_CAP = 48;
-const NPC_ROSTER_INTERVAL = 0.35;
-const NPC_FAR_INTERVAL = 7.0;
-const NPC_SPEED_MIN = 70;
-const NPC_SPEED_MAX = 110;
-const NPC_EDGE_OVERSCAN = 3;
-const NPC_NAMES = { 'سالم': 1, 'ليلى': 2, 'موسى': 3 };
-const NPC_ROLES = ['عمل', 'مساعدة', 'مراقبة'];
-const NPC_DUTIES = ['ري', 'جمع', 'حراسة', 'تنظيف'];
-const NPC_ACTIVITY_LABELS = { 'مشي': 'يمشي', 'عمل': 'يعمل', 'راحة': 'يرتاح', 'نوم': 'نائم' };
 
-let npcSlots = [];
-let npcFar = new Map();
-let npcKeyToSlot = new Map();
-let npcRosterAcc = 0;
-let npcFarAcc = 0;
-let npcLastRosterKey = '';
-let npcNow = 0;
-
-function npcMakeSlot() {
-  return {
-    id: 0, key: '', name: '', type: '', msg: '', named: false,
-    homeX: 0, homeY: 0, anchorX: 0, anchorY: 0,
-    tileX: 0, tileY: 0, fromX: 0, fromY: 0, toX: 0, toY: 0,
-    px: 0, py: 0, moving: false, stepProgress: 0,
-    lifePilot: false, state: 'راحة', role: 'عمل', duty: 'ري',
-    energy: 0.8, diligence: 0.6, speed: 90,
-    wakeAt: 0, workUntil: 0, restUntil: 0, activity: 'راحة',
-    visible: false, active: false, anchorRadius: 2, coins: 0, cycles: 0, thinkAt: 0, animDir: 0, animFrame: 0, trait: '', lastX: 0, lastY: 0
-  };
+const NPC_POOL_CAP=12, NPC_ROSTER_INTERVAL=.35, NPC_FAR_INTERVAL=7, NPC_EDGE_OVERSCAN=3;
+let npcSlots=[], npcKeyToSlot=new Map(), npcRosterAcc=0, npcFarAcc=0, npcLastRosterKey='', npcNow=0;
+function npcInitPool(){
+  npcSlots=Array.from({length:NPC_POOL_CAP},()=>({active:false,key:'',life:null}));
+  npcKeyToSlot.clear();npcRosterAcc=0;npcFarAcc=0;npcLastRosterKey='';
 }
-
-function npcInitPool() {
-  npcSlots = [];
-  for (let i = 0; i < NPC_POOL_CAP; i++) npcSlots.push(npcMakeSlot());
-  npcKeyToSlot = new Map();
-  npcFar = new Map();
-  npcRosterAcc = 0;
-  npcFarAcc = 0;
-  npcLastRosterKey = '';
-  npcNow = 0;
+function npcStableId(key){
+  let h=2166136261;
+  for(let i=0;i<key.length;i++){h^=key.charCodeAt(i);h=Math.imul(h,16777619);}
+  return h>>>0;
 }
-
-function npcStableKey(n) {
-  if (n.name && NPC_NAMES[n.name]) return 'a:' + n.name;
-  return 'p:' + n.x + ',' + n.y;
+function npcSeed01(id,salt){
+  let h=(id^Math.imul(salt,2654435761))>>>0;
+  h^=h>>>16;h=Math.imul(h,2246822507);h^=h>>>13;h=Math.imul(h,3266489909);h^=h>>>16;
+  return (h>>>0)/4294967296;
 }
-
-function npcStableId(key) {
-  let h = 2166136261;
-  for (let i = 0; i < key.length; i++) {
-    h ^= key.charCodeAt(i);
-    h = Math.imul(h, 16777619);
+function npcTileWalkable(x,y){return !isSolidAt(x,y);}
+function npcFillFromScene(s,n){
+  const x=n.x,y=n.y;
+  s.key=n.stableKey;s.id=npcStableId(s.key);s.name=n.name;s.type=n.type;s.named=s.key.startsWith('a:');s.msg=n.msg;
+  s.homeX=s.anchorX=s.tileX=s.fromX=s.toX=s.lastX=x;
+  s.homeY=s.anchorY=s.tileY=s.fromY=s.toY=s.lastY=y;
+  s.px=(x+.5)*TILE_SIZE;s.py=(y+.5)*TILE_SIZE;s.moving=false;s.stepProgress=0;s.animDir=0;s.animFrame=0;
+  s.state=s.activity='راحة';s.role='';s.duty='';s.trait='';s.energy=.7;s.coins=0;s.cycles=0;s.speed=85;
+  s.active=true;s.life=null;
+  if(NPC_LIFE.bind(s,npcNow))return true;
+  s.active=false;s.life=null;return false;
+}
+function npcStep(s,dt,now){
+  const tx=(s.toX+.5)*TILE_SIZE,ty=(s.toY+.5)*TILE_SIZE;
+  const dx=tx-s.px,dy=ty-s.py,d=Math.hypot(dx,dy),step=Math.min(d,s.speed*dt);
+  const x=d?s.px+dx*step/d:tx,y=d?s.py+dy*step/d:ty;
+  if(!canOccupy(x,y)){
+    s.px=(s.fromX+.5)*TILE_SIZE;s.py=(s.fromY+.5)*TILE_SIZE;
+    s.moving=false;s.animFrame=0;s.activity=s.state='راحة';
+    NPC_LIFE.bounce(s,now);return;
   }
-  return h >>> 0;
+  s.px=x;s.py=y;s.stepProgress+=step;s.animFrame=1+(Math.floor(s.stepProgress/10)%3);
+  if(d-step<.01){
+    s.lastX=s.tileX;s.lastY=s.tileY;s.tileX=s.toX;s.tileY=s.toY;
+    s.moving=false;s.animFrame=0;
+    NPC_LIFE.arrive(s,now);
+  }
 }
-
-function npcSeed01(id, salt) {
-  let h = (id ^ Math.imul(salt, 2654435761)) >>> 0;
-  h ^= h >>> 16; h = Math.imul(h, 2246822507);
-  h ^= h >>> 13; h = Math.imul(h, 3266489909);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+function npcGatherRoster(){
+  const e=NPC_EDGE_OVERSCAN,loX=Math.floor(camera.x/TILE_SIZE)-e,loY=Math.floor(camera.y/TILE_SIZE)-e;
+  const hiX=Math.floor((camera.x+viewWidth)/TILE_SIZE)+e,hiY=Math.floor((camera.y+viewHeight)/TILE_SIZE)+e;
+  const mark=loX+','+loY+','+hiX+','+hiY;if(mark===npcLastRosterKey)return;
+  npcLastRosterKey=mark;const wanted=[];
+  for(const ch of chunks.values()){
+    const x=ch.cx*CHUNK_SIZE,y=ch.cy*CHUNK_SIZE;
+    if(x>hiX||y>hiY||x+CHUNK_SIZE-1<loX||y+CHUNK_SIZE-1<loY)continue;
+    for(const list of [ch.entities,ch.npcs])for(const n of list)if(n.x>=loX&&n.x<=hiX&&n.y>=loY&&n.y<=hiY)wanted.push(n);
+  }
+  const px=player.x/TILE_SIZE,py=player.y/TILE_SIZE;
+  wanted.sort((a,b)=>Number(b.stableKey.startsWith('a:'))-Number(a.stableKey.startsWith('a:'))+(a.stableKey.startsWith('a:')===b.stableKey.startsWith('a:')?((a.x-px)**2+(a.y-py)**2-((b.x-px)**2+(b.y-py)**2)):0));
+  const unique=new Map();
+  for(const n of wanted){if(!unique.has(n.stableKey))unique.set(n.stableKey,n);if(unique.size>=NPC_POOL_CAP)break;}
+  for(const s of npcSlots){
+    if(!s.active||unique.has(s.key))continue;
+    NPC_LIFE.detach(s);npcKeyToSlot.delete(s.key);s.active=false;
+  }
+  for(const [key,n] of unique){
+    if(npcKeyToSlot.has(key))continue;
+    const free=npcSlots.find(s=>!s.active);if(!free)break;
+    if(npcFillFromScene(free,n))npcKeyToSlot.set(key,free);else npcLastRosterKey='';
+  }
 }
-
-function npcAnchorFor(n) {
-  return { x: n.x, y: n.y, r: n.type === 'rescuer' ? 1 : 2 };
+function npcTick(dt){
+  if(!player.alive)return;
+  const now=npcNow+=dt;npcRosterAcc+=dt;npcFarAcc+=dt;
+  if(npcRosterAcc>=NPC_ROSTER_INTERVAL){npcRosterAcc=0;npcGatherRoster();}
+  if(dt>0)NPC_LIFE.tick(now);
+  for(const s of npcSlots){
+    if(!s.active)continue;
+    if(s.moving){s.activity='مشي';npcStep(s,dt,now);continue;}
+    NPC_LIFE.think(s,now);s.activity=s.state;
+    s.animFrame=s.state==='عمل'?(Math.floor(now*3)&1):0;
+  }
+  if(npcFarAcc>=NPC_FAR_INTERVAL){const elapsed=npcFarAcc;npcFarAcc=0;NPC_LIFE.farTick(elapsed);}
 }
-
-function npcFillFromScene(slot, n, key, id) {
-  const a = npcAnchorFor(n, key);
-  slot.id = id;
-  slot.key = key;
-  slot.name = n.name || 'مسافر';
-  slot.type = n.type || 'wanderer';
-  slot.msg = n.msg || '';
-  slot.named = !!NPC_NAMES[n.name];
-  slot.homeX = n.x; slot.homeY = n.y;
-  slot.anchorX = a.x; slot.anchorY = a.y;
-  slot.anchorRadius = a.r;
-  slot.tileX = n.x; slot.tileY = n.y;
-  slot.fromX = n.x; slot.fromY = n.y;
-  slot.toX = n.x; slot.toY = n.y;
-  slot.px = (n.x + 0.5) * TILE_SIZE; slot.py = (n.y + 0.5) * TILE_SIZE;
-  slot.moving = false; slot.stepProgress = 0;
-  slot.role = slot.named ? (slot.name === 'موسى' ? 'مراقبة' : (slot.name === 'ليلى' ? 'عمل' : 'مساعدة')) : NPC_ROLES[Math.floor(npcSeed01(id, 1) * NPC_ROLES.length)];
-  slot.duty = slot.name === 'موسى' ? 'يحرس' : slot.name === 'ليلى' ? 'تروي الزرع' : slot.name === 'سالم' ? 'يجمع المؤن' : slot.name === 'رنا' ? 'ترتب البضاعة' : slot.name === 'عادل' ? 'يتفقد الطريق' : ['يفتش','يجمع المؤن','يحرس','يرتب المكان'][Math.floor(npcSeed01(id, 2) * 4)];
-  slot.trait = slot.name === 'سالم' ? 'اجتماعي' : slot.name === 'ليلى' ? 'هادئة' : slot.name === 'موسى' ? 'يقظ' : slot.name === 'رنا' ? 'نشيطة' : slot.name === 'عادل' ? 'فضولي' : ['هادئ','اجتماعي','فضولي'][Math.floor(npcSeed01(id,7)*3)];
-  slot.energy = 0.55 + npcSeed01(id, 3) * 0.4;
-  slot.diligence = 0.5 + npcSeed01(id, 4) * 0.45;
-  slot.speed = NPC_SPEED_MIN + npcSeed01(id, 5) * (NPC_SPEED_MAX - NPC_SPEED_MIN);
-  slot.state = 'نوم'; slot.activity = 'نوم';
-  slot.wakeAt = npcNow + .4 + npcSeed01(id, 6) * 1.8;
-  slot.workUntil = 0; slot.restUntil = slot.wakeAt;
-  slot.coins = 0; slot.cycles = 0; slot.thinkAt = 0;
-  slot.animDir = 0; slot.animFrame = 0; slot.lastX = n.x; slot.lastY = n.y;
+function npcDrawCue(cue,x,y){
+  if(cue!=='water'&&cue!=='food'&&cue!=='sleep'&&cue!=='help')return;
+  ctx.save();ctx.translate(x,y);ctx.fillStyle='#32291e';ctx.strokeStyle='#fff4d1';ctx.lineWidth=1.5;
+  ctx.beginPath();ctx.arc(0,0,7,0,Math.PI*2);ctx.fill();ctx.stroke();
+  ctx.beginPath();
+  if(cue==='water'){
+    ctx.fillStyle='#8edcff';ctx.moveTo(0,-4);ctx.quadraticCurveTo(5,1,3,3);ctx.quadraticCurveTo(0,6,-3,3);ctx.quadraticCurveTo(-5,1,0,-4);ctx.fill();
+  }else if(cue==='food'){
+    ctx.fillStyle='#ffc878';ctx.ellipse(0,0,4,2.5,-.25,0,Math.PI*2);ctx.fill();
+  }else if(cue==='sleep'){
+    ctx.fillStyle='#e5d3ff';ctx.arc(0,0,3.7,Math.PI*.08,Math.PI*1.5);ctx.quadraticCurveTo(-.2,1,3.6,1);ctx.fill();
+  }else{
+    ctx.strokeStyle='#ffe8a0';ctx.moveTo(-3,0);ctx.lineTo(3,0);ctx.moveTo(0,-3);ctx.lineTo(0,3);ctx.stroke();
+  }
+  ctx.restore();
 }
-
-function npcTileWalkable(tx, ty) {
-  if (isSolidAt(tx, ty)) return false;
-  if (getTileTypeAt(tx, ty) === 6) return false;
+function npcDraw(){
+  if(viewWidth<1||viewHeight<1)return;
+  for(const s of npcSlots){
+    if(!s.active)continue;
+    const x=s.px-camera.x,y=s.py-camera.y;
+    if(x<-30||x>viewWidth+30||y<-34||y>viewHeight+34)continue;
+    drawNpc(s,x,y);
+    if(x<28||x>viewWidth-28||y<66||y>viewHeight-(viewWidth<=600?145:70))continue;
+    if((s.px-player.x)**2+(s.py-player.y)**2>(2*TILE_SIZE)**2)continue;
+    npcDrawCue(NPC_LIFE.icon(s),x+18,y-11);
+  }
+}
+function npcInteract(){
+  if(!player.alive)return false;
+  let best=null,d0=(2.2*TILE_SIZE)**2;
+  for(const s of npcSlots){
+    if(!s.active)continue;
+    const d=(s.px-player.x)**2+(s.py-player.y)**2;
+    if(d<d0){d0=d;best=s;}
+  }
+  if(!best)return false;
+  const line=NPC_LIFE.dialogue(best,npcNow);
+  if(line)showBanner(line,3.5);
   return true;
 }
-
-const NPC_DX = [1,0,-1,0], NPC_DY = [0,1,0,-1];
-function npcPickAdjacent(slot) {
-  const cx = slot.tileX, cy = slot.tileY;
-  const ptx = Math.floor(player.x / TILE_SIZE), pty = Math.floor(player.y / TILE_SIZE);
-  const start = Math.floor(npcSeed01(slot.id, 10 + slot.cycles) * 4);
-  let best = -Infinity, bx = cx, by = cy;
-  for (let i = 0; i < 4; i++) {
-    const d = (i + start) & 3, nx = cx + NPC_DX[d], ny = cy + NPC_DY[d];
-    if ((nx === ptx && ny === pty) || !npcTileWalkable(nx, ny) ||
-        Math.abs(nx - slot.anchorX) > slot.anchorRadius || Math.abs(ny - slot.anchorY) > slot.anchorRadius) continue;
-    let score = -i - ((nx === slot.lastX && ny === slot.lastY) ? 6 : 0);
-    for (let j = 0; j < npcSlots.length; j++) {
-      const other = npcSlots[j];
-      if (other !== slot && other.active && ((other.tileX === nx && other.tileY === ny) || (other.moving && other.toX === nx && other.toY === ny))) score -= 12;
-    }
-    if (slot.name === 'ليلى' && nx < cx) score += 2;
-    if (slot.trait === 'اجتماعي' && getTileTypeAt(nx,ny) === 2) score += 2;
-    if (score > best) { best = score; bx = nx; by = ny; }
-  }
-  if (best < -10 || (bx === cx && by === cy)) return false;
-  slot.toX = bx; slot.toY = by;
-  slot.animDir = bx < cx ? 1 : bx > cx ? 3 : by < cy ? 2 : 0;
-  return true;
-}
-
-function npcStep(slot, dt, now) {
-  const tx = (slot.toX + 0.5) * TILE_SIZE, ty = (slot.toY + 0.5) * TILE_SIZE;
-  const dx = tx - slot.px, dy = ty - slot.py, dist = Math.hypot(dx, dy);
-  const step = Math.min(dist, slot.speed * dt);
-  const nx = dist ? slot.px + dx * step / dist : tx;
-  const ny = dist ? slot.py + dy * step / dist : ty;
-  if (!canOccupy(nx, ny)) {
-    slot.px = (slot.fromX + .5) * TILE_SIZE; slot.py = (slot.fromY + .5) * TILE_SIZE;
-    slot.moving = false; slot.animFrame = 0; slot.state = 'راحة'; slot.restUntil = now + .6;
-    return;
-  }
-  slot.px = nx; slot.py = ny; slot.stepProgress += step;
-  slot.animFrame = 1 + ((slot.stepProgress / 10 | 0) % 3);
-  if (dist - step < 0.01) {
-    slot.lastX = slot.tileX; slot.lastY = slot.tileY;
-    slot.tileX = slot.toX; slot.tileY = slot.toY;
-    slot.moving = false; slot.animFrame = 0;
-    if (slot.lifePilot && NPC_LIFE.arrive(slot, now)) return;
-    slot.state = 'عمل';
-    slot.workUntil = now + 1.8 + npcSeed01(slot.id,60+slot.cycles) * 2.6;
-  }
-}
-
-function npcSimulate(slot, dt, now) {
-  if (slot.moving) { slot.activity = 'مشي'; npcStep(slot, dt, now); return; }
-  if (slot.lifePilot && NPC_LIFE.think(slot, now)) {
-    slot.activity = slot.state;
-    slot.animFrame = (slot.state === 'عمل' ? ((now * 3 | 0) & 1) : 0);
-    return;
-  }
-  if (slot.state === 'عمل') {
-    slot.activity = 'عمل';
-    slot.energy = Math.max(0, slot.energy - 0.015 * dt);
-    slot.animFrame = (slot.name === 'موسى' ? 0 : ((now * 3 | 0) & 1));
-  } else {
-    slot.activity = slot.state;
-    slot.animFrame = 0;
-    slot.energy = Math.min(1, slot.energy + (slot.state === 'نوم' ? .08 : .028) * dt);
-  }
-  if (now < slot.thinkAt) return;
-  slot.thinkAt = now + .25;
-  if (slot.state === 'عمل') {
-    if (now < slot.workUntil && slot.energy >= .25) return;
-    if (now >= slot.workUntil) slot.coins = Math.min(999, slot.coins + 1 + (slot.diligence > .8 ? 1 : 0));
-    slot.state = slot.energy < .32 ? 'نوم' : 'راحة';
-    slot.restUntil = now + (slot.state === 'نوم' ? 5 : .9 + npcSeed01(slot.id,80+slot.cycles) * 1.5);
-    slot.animFrame = 0;
-    return;
-  }
-  if (now >= slot.restUntil) {
-    slot.cycles++;
-    if (npcPickAdjacent(slot)) {
-      slot.fromX = slot.tileX; slot.fromY = slot.tileY;
-      slot.moving = true; slot.stepProgress = 0; slot.state = 'مشي';
-    } else {
-      slot.state = 'عمل'; slot.workUntil = now + 1.5;
-    }
-  }
-}
-
-function npcGatherRoster() {
-  const margin = NPC_EDGE_OVERSCAN;
-  const visMinTx = Math.floor(camera.x / TILE_SIZE) - margin;
-  const visMinTy = Math.floor(camera.y / TILE_SIZE) - margin;
-  const visMaxTx = Math.floor((camera.x + viewWidth) / TILE_SIZE) + margin;
-  const visMaxTy = Math.floor((camera.y + viewHeight) / TILE_SIZE) + margin;
-  const rk = visMinTx + ',' + visMinTy + ',' + visMaxTx + ',' + visMaxTy;
-  if (rk === npcLastRosterKey) return;
-  npcLastRosterKey = rk;
-
-  const wanted = [];
-  for (const ch of chunks.values()) {
-    const chMinTx = ch.cx * CHUNK_SIZE;
-    const chMinTy = ch.cy * CHUNK_SIZE;
-    const chMaxTx = chMinTx + CHUNK_SIZE - 1;
-    const chMaxTy = chMinTy + CHUNK_SIZE - 1;
-    if (chMaxTx < visMinTx || chMinTx > visMaxTx || chMaxTy < visMinTy || chMinTy > visMaxTy) continue;
-    for (let i = 0; i < ch.npcs.length; i++) {
-      const n = ch.npcs[i];
-      if (n.x < visMinTx || n.x > visMaxTx || n.y < visMinTy || n.y > visMaxTy) continue;
-      wanted.push(n);
-    }
-    for (let i = 0; i < ch.entities.length; i++) {
-      const n = ch.entities[i];
-      if (n.x < visMinTx || n.x > visMaxTx || n.y < visMinTy || n.y > visMaxTy) continue;
-      wanted.push(n);
-    }
-  }
-
-  const ptx = player.x / TILE_SIZE, pty = player.y / TILE_SIZE;
-  wanted.sort((a, b) => (NPC_NAMES[b.name] ? 1 : 0) - (NPC_NAMES[a.name] ? 1 : 0) || (a.x-ptx)**2 + (a.y-pty)**2 - (b.x-ptx)**2 - (b.y-pty)**2);
-
-  const activeKeys = new Set();
-  const toAdd = [];
-  for (let i = 0; i < wanted.length && activeKeys.size < NPC_POOL_CAP; i++) {
-    const n = wanted[i];
-    const key = npcStableKey(n);
-    if (activeKeys.has(key)) continue;
-    activeKeys.add(key);
-    toAdd.push({ n, key });
-  }
-
-  // Demote slots no longer needed
-  for (let i = 0; i < npcSlots.length; i++) {
-    const s = npcSlots[i];
-    if (!s.active) continue;
-    if (!activeKeys.has(s.key)) {
-      if (s.lifePilot) NPC_LIFE.detach(s);
-      npcFar.set(s.key, {
-        id: s.id, key: s.key, name: s.name, type: s.type, msg: s.msg,
-        named: s.named, homeX: s.homeX, homeY: s.homeY,
-        anchorX: s.anchorX, anchorY: s.anchorY, anchorRadius: s.anchorRadius,
-        role: s.role, duty: s.duty, energy: s.energy, diligence: s.diligence,
-        speed: s.speed, coins: s.coins, cycles: s.cycles, trait: s.trait,
-        tileX: s.tileX, tileY: s.tileY, animDir: s.animDir
-      });
-      npcKeyToSlot.delete(s.key);
-      s.active = false; s.visible = false;
-    }
-  }
-  let procedural = 0;
-  for (const f of npcFar.values()) if (!f.named) procedural++;
-  while (procedural > NPC_FAR_CAP) {
-    let removed = false;
-    for (const k of npcFar.keys()) {
-      if (!npcFar.get(k).named) { npcFar.delete(k); procedural--; removed = true; break; }
-    }
-    if (!removed) break;
-  }
-
-  // Promote / rehydrate into a free slot
-  for (let i = 0; i < toAdd.length; i++) {
-    const { n, key } = toAdd[i];
-    if (npcKeyToSlot.has(key)) continue;
-    let slot = null;
-    for (let j = 0; j < npcSlots.length; j++) {
-      if (!npcSlots[j].active) { slot = npcSlots[j]; break; }
-    }
-    if (!slot) break;
-    const id = npcStableId(key);
-    const far = npcFar.get(key);
-    if (far) {
-      // rehydrate snapshot into slot, then rebind to scene
-      slot.id = far.id; slot.key = far.key; slot.name = far.name; slot.type = far.type;
-      slot.msg = far.msg; slot.named = far.named;
-      slot.homeX = far.homeX; slot.homeY = far.homeY;
-      slot.anchorX = far.anchorX; slot.anchorY = far.anchorY; slot.anchorRadius = far.anchorRadius;
-      slot.role = far.role; slot.duty = far.duty; slot.energy = far.energy;
-      slot.diligence = far.diligence; slot.speed = far.speed;
-      const ok = npcTileWalkable(far.tileX, far.tileY);
-      slot.tileX = ok ? far.tileX : n.x; slot.tileY = ok ? far.tileY : n.y;
-      slot.fromX = slot.toX = slot.lastX = slot.tileX;
-      slot.fromY = slot.toY = slot.lastY = slot.tileY;
-      slot.px = (slot.tileX + 0.5) * TILE_SIZE; slot.py = (slot.tileY + 0.5) * TILE_SIZE;
-      slot.moving = false; slot.stepProgress = 0;
-      slot.state = slot.activity = 'راحة'; slot.thinkAt = 0; slot.animFrame = 0;
-      slot.animDir = far.animDir; slot.coins = far.coins; slot.cycles = far.cycles; slot.trait = far.trait;
-      slot.wakeAt = 0; slot.workUntil = 0; slot.restUntil = npcNow + .6;
-      npcFar.delete(key);
-    } else {
-      npcFillFromScene(slot, n, key, id);
-    }
-    slot.active = true;
-    slot.visible = true;
-    slot.lifePilot = NPC_LIFE.bind(slot, npcNow);
-    npcKeyToSlot.set(key, slot);
-  }
-}
-
-function npcFarLedger(dt) {
-  npcFarAcc += dt;
-  if (npcFarAcc < NPC_FAR_INTERVAL) return;
-  npcFarAcc = 0;
-  for (const rec of npcFar.values()) {
-    rec.energy = Math.min(1, rec.energy + .06);
-  }
-}
-
-function npcTick(dt) {
-  if (!player.alive) return;
-  npcRosterAcc += dt;
-  if (npcRosterAcc >= NPC_ROSTER_INTERVAL) {
-    npcRosterAcc = 0;
-    npcGatherRoster();
-  }
-  const now = npcNow += dt;
-  for (let i = 0; i < npcSlots.length; i++) {
-    const s = npcSlots[i];
-    if (!s.active) continue;
-    npcSimulate(s, dt, now);
-  }
-  NPC_LIFE.tick(now);
-  npcFarLedger(dt);
-}
-
-function npcDraw() {
-  for (let i = 0; i < npcSlots.length; i++) {
-    const s = npcSlots[i];
-    if (!s.active) continue;
-    const sx = s.px - camera.x, sy = s.py - camera.y;
-    if (sx < -36 || sx > viewWidth + 36 || sy < -55 || sy > viewHeight + 55) continue;
-    drawNpc(s,sx,sy);
-    if (sy < 62 || sy > viewHeight - (viewWidth <= 600 ? 135 : 62)) continue;
-    if ((s.px-player.x)**2+(s.py-player.y)**2 > (1.9*TILE_SIZE)**2) continue;
-    const lbl = s.lifePilot ? NPC_LIFE.describe(s) : (s.activity === 'عمل' ? s.duty : (NPC_ACTIVITY_LABELS[s.activity] || s.activity));
-    ctx.save(); ctx.font = '11px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#ffe6a2'; ctx.strokeStyle = '#31271d'; ctx.lineWidth = 2.5;
-    ctx.strokeText(lbl,sx,sy+20); ctx.fillText(lbl,sx,sy+20); ctx.restore();
-  }
-}
-
-function npcInteract() {
-  if (!player.alive) return false;
-  const ptx = player.x / TILE_SIZE, pty = player.y / TILE_SIZE;
-  let best = null, bestD = 1e9;
-  for (let i = 0; i < npcSlots.length; i++) {
-    const s = npcSlots[i];
-    if (!s.active) continue;
-    const d = Math.hypot(s.px / TILE_SIZE - ptx, s.py / TILE_SIZE - pty);
-    if (d < 2.2 && d < bestD) { bestD = d; best = s; }
-  }
-  if (!best) return false;
-  if (best.type === 'rescuer') {
-    showBanner(best.msg || 'أهلاً بك، نقطة الإنقاذ مؤمّنة.', 3.0);
-  } else if (best.lifePilot) {
-    NPC_LIFE.meet(best);
-    showBanner(NPC_LIFE.describe(best, true) + ': ' + (best.msg || 'يوم هادئ.'), 4.3);
-  } else {
-    const lbl = NPC_ACTIVITY_LABELS[best.activity] || best.activity;
-    showBanner(best.name + '، ' + best.trait + ' (' + (best.activity === 'عمل' ? best.duty : lbl) + '): ' + (best.msg || 'يوم هادئ.'), 4.0);
-  }
-  return true;
-}
-
-function npcReset() {
-  NPC_LIFE.reset();
-  npcInitPool();
-}
-
+function npcReset(){NPC_LIFE.reset();npcInitPool();}
 npcInitPool();
-
 
 
 // Art (CC0 1.0): Shade/Merchant Shade, Puny World and Puny Characters;
@@ -926,11 +1104,11 @@ function drawArtPlayer(px, py) {
   { x: 12, y: -14, type: 'water', collected: false }
 ];
       const anchoredNpcs = [
-  { x: 2, y: -2, type: 'villager', name: 'سالم', msg: 'الطريق شمالاً يقود لنقطة الإنقاذ.' },
-  { x: -2, y: 2, type: 'villager', name: 'ليلى', msg: 'الواحة غرب القرية. اجمع الماء والطعام قبل المسير.' },
-  { x: -1, y: -1, type: 'villager', name: 'رنا', msg: 'أرتب المؤن لأهل القرية.' },
-  { x: 1, y: 1, type: 'villager', name: 'عادل', msg: 'أتفقد الطريق قبل أن يغادر المسافرون.' },
-  { x: RESCUE_POST.x + 1, y: RESCUE_POST.y + 1, type: 'rescuer', name: 'موسى', msg: 'أهلاً بك، نقطة الإنقاذ مؤمّنة.' }
+  { x: 2, y: -2, type: 'villager', name: 'سالم', stableKey: 'a:salem', msg: 'الطريق شمالاً يقود لنقطة الإنقاذ.' },
+  { x: -2, y: 2, type: 'villager', name: 'ليلى', stableKey: 'a:layla', msg: 'الواحة غرب القرية. اجمع الماء والطعام قبل المسير.' },
+  { x: -1, y: -1, type: 'villager', name: 'رنا', stableKey: 'a:rana', msg: 'أرتب المؤن لأهل القرية.' },
+  { x: 1, y: 1, type: 'villager', name: 'عادل', stableKey: 'a:adel', msg: 'أتفقد الطريق قبل أن يغادر المسافرون.' },
+  { x: RESCUE_POST.x + 1, y: RESCUE_POST.y + 1, type: 'rescuer', name: 'موسى', stableKey: 'a:musa', msg: 'أهلاً بك، نقطة الإنقاذ مؤمّنة.' }
 ];
       function chunkOfTile(tx, ty) {
   return { cx: Math.floor(tx / CHUNK_SIZE), cy: Math.floor(ty / CHUNK_SIZE) };
@@ -991,8 +1169,7 @@ function drawArtPlayer(px, py) {
     const c = chunkOfTile(n.x, n.y);
     if (c.cx === cx && c.cy === cy) {
       const p = nearestWalkable(n.x, n.y);
-      n.x = p.x; n.y = p.y;
-      entities.push(n);
+      entities.push({ ...n, x: p.x, y: p.y });
       occupy.add(p.x + ',' + p.y);
     }
   }
@@ -1025,7 +1202,7 @@ function drawArtPlayer(px, py) {
     const key = p.x + ',' + p.y;
     if (!occupy.has(key) && chunkOfTile(p.x, p.y).cx === cx && chunkOfTile(p.x, p.y).cy === cy) {
       occupy.add(key);
-      npcs.push({ x: p.x, y: p.y, type: 'wanderer', name: 'مسافر', msg: 'الطريق شمالاً لنقطة الإنقاذ.' });
+      npcs.push({ x: p.x, y: p.y, type: 'wanderer', stableKey: 'p:'+cx+','+cy, name: 'مسافر', msg: 'الطريق شمالاً لنقطة الإنقاذ.' });
     }
   }
 
